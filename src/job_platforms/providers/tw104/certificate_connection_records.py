@@ -1,42 +1,53 @@
-"""Browser-only 104 certificate-association writer via deployed Vuex actions.
+"""104 certificate-association writer via official PDA BFF REST endpoints.
 
-The compiled official editor module 779c provides:
-  form/certificate/setCertificationConnect(certIds)
-  form/certificate/deleteCertificationConnect(certId)
-  form/certificate/getCertificationList()
+Deployed frontend module 779c / api.certificationConnect maps to:
+  GET    /api/certifications                             (account-owned list)
+  PUT    /api/user-resumes/{vno}/certifications          ({"certIds": [...]})
+  DELETE /api/user-resumes/{vno}/certifications/{id}
 
-This deliberately dispatches the *official loaded frontend action* instead
-of guessing an unverified HTTP endpoint. No global certificate record is
-created, edited or deleted. Actual 104 site acceptance still needs a live
-authorized CRUD/read-back/restore test.
+No global certificate record is created, edited or deleted by this writer.
+Works over both BrowserTransport and CurlCffiTransport.
 """
 from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
 
-from job_platforms.core.errors import UnsupportedWrite
+from job_platforms.core.errors import UnsupportedWrite, VerificationError
 
 from .certificate_connection_contract import (
-    certificate_connect_plan, certificate_disconnect_plan,
+    _id, certificate_connect_plan, certificate_disconnect_plan,
 )
 
 # Official certificate editor UI importLimit=20 (module 779c component).
 MAX_IMPORT = 20
 
 
-def linked_certificate_items(document: dict) -> dict[int, tuple[int | str, dict]]:
-    """Read grouped, resume-owned items, retaining stable existing metadata."""
+def linked_certificate_items(
+    document: dict,
+) -> dict[int | str, tuple[int | str, dict]]:
+    """Read grouped, resume-owned items, retaining stable existing metadata.
+
+    Real 104 returns ``certificate.formData == {}`` when a resume has no linked
+    certificates and no ``others`` text; treat that empty block as 0 items.
+    """
     try:
-        value = document["certificate"]["formData"]["certificate"]
-        groups = value["certifications"]
+        form_data = document["certificate"]["formData"]
     except (KeyError, TypeError):
         raise UnsupportedWrite("104 linked certificate native GET unavailable") from None
-    if not isinstance(value, dict) or not isinstance(groups, list):
+    if not isinstance(form_data, dict):
+        raise UnsupportedWrite("104 linked certificate native GET unavailable")
+    if form_data == {}:
+        return {}
+    value = form_data.get("certificate")
+    if not isinstance(value, dict):
+        raise UnsupportedWrite("104 linked certificate native GET unavailable")
+    groups = value.get("certifications")
+    if not isinstance(groups, list):
         raise UnsupportedWrite("104 linked certificate groups are missing")
     if not isinstance(value.get("others"), str):
         raise UnsupportedWrite("104 linked certificate text metadata missing")
-    entries: dict[int, tuple[int | str, dict]] = {}
+    entries: dict[int | str, tuple[int | str, dict]] = {}
     for group in groups:
         if not isinstance(group, dict) or not isinstance(group.get("items"), list):
             raise UnsupportedWrite("104 linked certificate grouping changed")
@@ -45,22 +56,27 @@ def linked_certificate_items(document: dict) -> dict[int, tuple[int | str, dict]
         for item in group["items"]:
             if not isinstance(item, dict):
                 raise UnsupportedWrite("104 linked certificate record must be an object")
-            entry = item.get("id")
-            if type(entry) is not int or entry <= 0:
-                raise UnsupportedWrite("104 linked certificate record ID is invalid")
+            entry = _id(item.get("id"))
             if entry in entries:
                 raise UnsupportedWrite("104 linked certificate IDs are ambiguous")
             entries[entry] = (group["category"], deepcopy(item))
     return entries
 
 
-def linked_certificate_ids(document: dict) -> frozenset[int]:
+def linked_certificate_ids(document: dict) -> frozenset[int | str]:
     return frozenset(linked_certificate_items(document))
+
+
+def _others_text(document: dict) -> str:
+    form_data = document["certificate"]["formData"]
+    if form_data == {}:
+        return ""
+    return form_data["certificate"]["others"]
 
 
 def verify_certificate_association(
     before: dict, after: dict, *,
-    desired_ids: frozenset[int],
+    desired_ids: frozenset[int | str],
 ) -> bool:
     """No certificate text/layout/other section may be silently replaced."""
     prior_items = linked_certificate_items(before)
@@ -72,6 +88,19 @@ def verify_certificate_association(
     if any(next_items.get(cert_id) != old for cert_id, old in prior_items.items()
            if cert_id in next_items):
         return False
+    before_fd = before["certificate"]["formData"]
+    after_fd = after["certificate"]["formData"]
+    if before_fd == {}:
+        # Connecting from an empty block initializes themeChoose and others="".
+        if desired_ids:
+            return _others_text(after) == ""
+        return after_fd == {}
+    if not desired_ids and _others_text(before) == "" and after_fd == {}:
+        # Real 104 auto-collapses the block to {} after removing the last link
+        # when others is empty.
+        return True
+    if after_fd == {}:
+        return False
     previous = deepcopy(before["certificate"])
     latest = deepcopy(after["certificate"])
     for obj in (previous, latest):
@@ -79,67 +108,79 @@ def verify_certificate_association(
     return previous == latest
 
 
-# The executed JavaScript is constant text; no source-derived URL or string
-# concatenation from caller input. Only exact whitelisted action IDs.
-_BROWSER_CERT_DISPATCH = """async ({vno, action, ids, recordId}) => {
-  if (location.hostname !== 'pda.104.com.tw')
-    throw Error('Official My104 editor origin required');
-  const store = window.$nuxt?.$store;
-  if (!store || String(store.state?.vno) !== String(vno))
-    throw Error('Loaded editor resume does not match requested vno');
-  const actions = {
-    connect: 'form/certificate/setCertificationConnect',
-    disconnect: 'form/certificate/deleteCertificationConnect'
-  };
-  const type = Object.prototype.hasOwnProperty.call(actions, action)
-    ? actions[action] : null;
-  if (!type || !Object.prototype.hasOwnProperty.call(store._actions || {}, type))
-    throw Error('Official certificate association action not installed');
-  if (action === 'connect') {
-    const certResult = await store.dispatch('form/certificate/getCertificationList');
-    const records = certResult?.data?.data;
-    if (!Array.isArray(records) || !records.every(x =>
-        x && Number.isSafeInteger(x.id) && x.id > 0))
-      throw Error('Account certificate option list shape changed');
-    const ownedIds = new Set(records.map(x => x.id));
-    if (!ids.every(x => ownedIds.has(x)))
-      throw Error('Selected certificate ID is not in account-owned list');
-  }
-  await store.dispatch(type, action === 'connect' ? ids : recordId);
-  return {submitted: true};
-}"""
+def verify_certificate_sidebar_transition(before: dict, after: dict) -> bool:
+    """Protect sidebar while allowing 104's exact certificate activation toggle.
+
+    Real 104 appends ``{"id": "certificate"}`` to ``sidebar`` when an empty
+    certificate block becomes populated and removes it when the block collapses
+    back to ``{}``. Any other sidebar mutation fails closed.
+    """
+    if ("sidebar" in before) != ("sidebar" in after):
+        return False
+    if "sidebar" not in before:
+        return True
+    old = before["sidebar"]
+    new = after["sidebar"]
+    if old == new:
+        return True
+    if not isinstance(old, list) or not isinstance(new, list):
+        return False
+    before_empty = before.get("certificate", {}).get("formData") == {}
+    after_empty = after.get("certificate", {}).get("formData") == {}
+    if before_empty and not after_empty:
+        already = any(isinstance(r, dict) and r.get("id") == "certificate" for r in old)
+        return (not already) and new == [*old, {"id": "certificate"}]
+    if not before_empty and after_empty:
+        return new == [
+            r for r in old if not (isinstance(r, dict) and r.get("id") == "certificate")
+        ]
+    return False
 
 
-async def dispatch_certification_action(page: Any, *, resume_id: str,
-                                        action: str, ids: list[int],
-                                        record_id: int | None) -> None:
-    """Submit one authenticated official Vuex action, never a guessed URL."""
-    if not callable(getattr(page, "evaluate", None)):
-        raise UnsupportedWrite("104 certificate connections require browser page")
-    try:
-        confirmation = await page.evaluate(_BROWSER_CERT_DISPATCH, {
-            "vno": resume_id,
-            "action": action,
-            "ids": ids,
-            "recordId": record_id,
-        })
-    except Exception:
-        # The website might already have processed the operation. Do NOT
-        # retry it, and never echo browser error text containing private data.
-        from job_platforms.core.errors import VerificationError
-        raise VerificationError(
-            "104 certificate association outcome unknown; independent GET required"
-        ) from None
-    if confirmation != {"submitted": True}:
-        from job_platforms.core.errors import VerificationError
-        raise VerificationError(
-            "104 certificate action returned unrecognized acknowledgement"
+async def fetch_account_certification_ids(transport: Any) -> frozenset[int | str]:
+    """Fetch account-owned certificate IDs from GET /api/certifications."""
+    payload = await transport.get_json("/api/certifications")
+    records = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(records, list):
+        raise UnsupportedWrite("Account certificate option list shape changed")
+    owned: set[int | str] = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise UnsupportedWrite("Account certificate option record must be an object")
+        owned.add(_id(record.get("id")))
+    return frozenset(owned)
+
+
+async def dispatch_certification_action(
+    transport: Any, *, resume_id: str, action: str,
+    ids: list[int | str], record_id: int | str | None,
+) -> None:
+    """Submit one authenticated official 104 certification association request."""
+    if action == "connect":
+        owned = await fetch_account_certification_ids(transport)
+        if not all(cert_id in owned for cert_id in ids):
+            raise UnsupportedWrite(
+                "Selected certificate ID is not in account-owned list"
+            )
+        await transport.request(
+            "PUT",
+            f"/api/user-resumes/{resume_id}/certifications",
+            json_data={"certIds": list(ids)},
         )
+        return
+    if action == "disconnect":
+        await transport.request(
+            "DELETE",
+            f"/api/user-resumes/{resume_id}/certifications/{record_id}",
+        )
+        return
+    raise UnsupportedWrite("104 certificate association action unsupported")
 
 
-def validate_certificate_action(before: dict, *, action: str,
-                                ids: Any = None, record_id: Any = None
-                                ) -> frozenset[int]:
+def validate_certificate_action(
+    before: dict, *, action: str,
+    ids: Any = None, record_id: Any = None,
+) -> frozenset[int | str]:
     existing = linked_certificate_ids(before)
     if action == "connect":
         if record_id is not None:
@@ -154,8 +195,8 @@ def validate_certificate_action(before: dict, *, action: str,
     if action == "disconnect":
         if ids is not None:
             raise UnsupportedWrite("104 certificate disconnect accepts no selection list")
-        certificate_disconnect_plan(record_id)
-        if record_id not in existing:
+        valid_id = certificate_disconnect_plan(record_id)["record_id"]
+        if valid_id not in existing:
             raise UnsupportedWrite("104 certificate is not linked to this resume")
-        return existing - {record_id}
+        return existing - {valid_id}
     raise UnsupportedWrite("104 certificate association action unsupported")

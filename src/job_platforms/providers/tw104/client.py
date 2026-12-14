@@ -36,7 +36,7 @@ from .certificate_block_actions import (
 )
 from .certificate_connection_records import (
     dispatch_certification_action, validate_certificate_action,
-    verify_certificate_association,
+    verify_certificate_association, verify_certificate_sidebar_transition,
 )
 from .project_records import (
     project_records, project_operation_body, verify_project_operation,
@@ -71,8 +71,8 @@ from .revision_guard import is_revision, revision_matches, require_revision_matc
 from .batch_edit import apply_native_batch, validate_batch_steps
 from .batch_preflight import preview_native_batch
 from .patch_verification import (
-    PRESERVE_BLOCKS, stable_block_equal, verify_patch_transition,
-    verify_untouched_blocks,
+    PRESERVE_BLOCKS, stable_block_equal, verify_optional_block_sidebar_transition,
+    verify_patch_transition, verify_untouched_blocks,
 )
 from .writers import (
     checked_write_paths, changed_sections, section_data, section_request_body,
@@ -549,22 +549,26 @@ class Resume104Client:
                 "verified; inspect before retrying"
             )
 
+    async def list_account_certifications(self) -> list[dict]:
+        """Read-only list of account-owned certifications (GET /api/certifications)."""
+        payload = await self.transport.get_json("/api/certifications")
+        records = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(records, list):
+            raise UnsupportedWrite("104 account certification list shape changed")
+        return [deepcopy(item) for item in records if isinstance(item, dict)]
+
     async def mutate_certificate_connections(
         self, resume_id: str | int, action: str, *,
         expected_timestamp: int | str,
-        ids: list[int] | None = None,
-        record_id: int | None = None,
+        ids: list[int | str] | None = None,
+        record_id: int | str | None = None,
     ) -> dict:
-        """P0-07 browser-only official Vuex certificate import/disconnect.
+        """P0-07 official 104 certificate import/disconnect via PDA BFF API.
 
-        Uses official frontend action, not an inferred HTTP path. Requires
-        initialized grouped GET, matching editor vno and browser action.
-        Not yet live-verified on 104; never touches account-level cert CRUD.
+        Uses GET /api/certifications, PUT /api/user-resumes/{vno}/certifications,
+        and DELETE /api/user-resumes/{vno}/certifications/{id}. Works over both
+        BrowserTransport and CurlCffiTransport; never mutates account-level certs.
         """
-        if not isinstance(self.transport, BrowserTransport):
-            raise UnsupportedWrite(
-                "104 certificate associations require the official browser editor"
-            )
         version = self._version(resume_id)
         async with self._write_lock:
             before = await self.get_resume(version)
@@ -573,16 +577,20 @@ class Resume104Client:
                 before, action=action, ids=ids, record_id=record_id,
             )
             await dispatch_certification_action(
-                self.transport.page, resume_id=version, action=action,
+                self.transport, resume_id=version, action=action,
                 ids=ids or [], record_id=record_id,
             )
             for attempt in range(4):
                 try:
                     after = await self.get_resume(version)
-                    verified = verify_certificate_association(
-                        before, after, desired_ids=desired,
-                    ) and verify_untouched_blocks(
-                        before, after, changed="certificate",
+                    verified = (
+                        verify_certificate_association(
+                            before, after, desired_ids=desired,
+                        )
+                        and verify_certificate_sidebar_transition(before, after)
+                        and verify_untouched_blocks(
+                            before, after, changed=("certificate", "sidebar"),
+                        )
                     )
                 except Exception:
                     raise VerificationError(
@@ -593,7 +601,7 @@ class Resume104Client:
                         "resume_id": version, "section": "certificate",
                         "action": action, "persisted": True, "verified": True,
                         "atomic": True, "linked_count": len(desired),
-                        "source": "official_browser_vuex",
+                        "source": "official_104_api",
                     }
                 if attempt < 3:
                     await asyncio.sleep(0.75)
@@ -853,9 +861,17 @@ class Resume104Client:
             for attempt in range(4):
                 try:
                     after = await self.get_resume(version)
-                    if verify_project_operation(
-                        before, after, action, body=body, position=position
-                    ) and verify_untouched_blocks(before, after, changed="project"):
+                    if (
+                        verify_project_operation(
+                            before, after, action, body=body, position=position,
+                        )
+                        and verify_optional_block_sidebar_transition(
+                            before, after, "project",
+                        )
+                        and verify_untouched_blocks(
+                            before, after, changed=("project", "sidebar"),
+                        )
+                    ):
                         return {
                             "resume_id": version,
                             "action": action,

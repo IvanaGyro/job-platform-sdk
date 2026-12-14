@@ -6,24 +6,23 @@
 >
 > **進度標準：** 新增「真實可用欄位覆蓋率」必須在使用者授權的真實 104 網站，完成適用的 CREATE／READ／UPDATE／READ／DELETE／READ，獨立 GET 確認且**精確還原原狀**。對只適用 UPDATE 的欄位，要求修改／讀回／還原，不可硬湊 CRUD。**本地測試數量、GitHub CI、原始碼觀察、合成 Mock、離線計畫都不算此項進度。**
 
-## 本輪起點與跳過範圍（使用者指定，2026-11-21）
+## 本輪起點與跳過範圍（使用者指定，2026-11-21；更新於 2026-12-14）
 
 **從 P0-07 開始，依序往 P0-08、P0-09 ……前進。P0-01～P0-06 暫不處理。**
 這是優先順序調整，不表示前六項已完成，也不得擅自回去實作。
 
-**P0-07 已有實驗性的 browser-only 證照關聯／解除 writer，真實網站驗證仍阻塞。**
-目前須確認個人編輯器的證照操作可用、帳號有可安全連結的證照，並在授權測試履歷完成
-關聯、獨立 GET、解除與精確還原。已送出的 P0-07 寫入為 0，新增真實驗證欄位為 0。
-P0-07 驗證通過後才開始 P0-08。
+- **P0-07（證照關聯／解除）已於 2026-12-14 通過真實 104 網站驗證：** 改用官方 PDA BFF REST 端點（`GET /api/certifications`、`PUT /api/user-resumes/{vno}/certifications`、`DELETE /api/user-resumes/{vno}/certifications/{id}`），支援真實 UUID 證照 ID 與空區塊／`sidebar` 切換，已於授權測試履歷完成關聯、獨立 GET 讀回、解除與精確還原。
+- **P0-08（`language.formData.languages.foreign[].certificate`）已於 2026-12-14 確認由 104 官方前端下線：** 檢視線上 `language-editor` 與 Vuex `96e2` 確認載入時會透過 `handleCertificate` 移除 `foreign[].certificate`，`postData` 不再送出證照欄位，UI 引導改至 `#form-component-certificate`（即 P0-07）。此項由 P0-07 取代，不臆造無效 writer。
+- **P0-09（`project.formData.projects[].img` 圖片／影片連結／清除）已於 2026-12-14 通過真實 104 網站驗證：** 已實作並於授權測試履歷以雙獨立 HTTP session 通過 PNG 圖片（`type=1`）CREATE、純文字 UPDATE 保留既有圖片、影片連結（`type=3`）UPDATE、清除媒體（`type=0`）UPDATE、DELETE 及精確還原（`project.formData == {}` 與 `sidebar` 一致）。S3 實體影片上傳（`type=2`）仍維持未實作／排除。
+- **下一個尚未實作 ID 為 P0-10（CUSTOM `IMAGE=4`／`MAGAZINE=5`）。**
 
-- [目前阻礙與實測證據](tw104-editor-coverage.md#p0-07-certificate-association-via-official-browser-vuex--2026-11-21)
+- [最新實測證據（2026-12-14）](tw104-editor-coverage.md#p0-07-p0-08-and-p0-09-real-site-verification--2026-12-14)
 - [登入、proxy 與 browser／curl 偵錯流程](tw104-login-troubleshooting.md)
 
 ## A. 104：仍未實作的欄位缺口
 
-> **P0-07 已從「沒有實作」移至前述「已實作、待真實驗證」狀態。**
-> 按使用者指令，依然先處理 P0-07 的真實網站驗證與阻礙；
-> 如需繼續新增 writer，下一個尚未實作 ID 是 P0-08。
+> **P0-07 與 P0-09（圖片／影片連結／清除）已完成並通過真實網站驗證；P0-08 已確認由官方前端下線並由 P0-07 取代。**
+> 下一項尚未實作的優先 ID 為 **P0-10**（P0-01～P0-06 依使用者指示持續暫緩）。
 
 | ID | 尚缺的原生欄位／能力 | 現有證據、實作缺口與交付目標 |
 |---|---|---|
@@ -33,8 +32,7 @@ P0-07 驗證通過後才開始 P0-08。
 | **P0-04** | `info.formData.info.showPersonalLink` 個人連結顯示控制 | 真實 GET 有此鍵、`INFO_PATHS` 沒有；既有 `personalLink1..3{Type,Url}` 已實作，不可重做。先確認這個開關是否為實際可編輯 UI。 |
 | **P0-05** | `info.formData.themeChoose.backgroundColor` 背景色 | INFO serializer 已讀取、保留此值；無單獨寫入欄位路徑。`set_theme` 已能改 theme ID，**不等於**能編輯背景色。需映射顏色選擇與保存條件。 |
 | **P0-06** | `info.formData.info.personalCover`、`personalHeadshotFileId`、`personalImageUrl` 封面／頭像與可能相關的 `delAvatar` | 已觀察到 GET／頂層鍵，但尚無完整頭像／封面上傳、替換、清除的 writer。先區分唯讀顯示 URL、檔案 ID 與真正可修改控制，再補媒體生命週期。 |
-| **P0-08** | `language.formData.languages.foreign[].certificate` 外語證照關聯 | FOREIGN 原生紀錄 CRUD **已實作**，但存在關聯時 SDK 拒絕更新；沒有關聯建立／解除 writer。需與 P0-07 一起確認關聯身分與完整保存語意。 |
-| **P0-09** | `project.formData.projects[].img` 及 PROJECT 圖片／影片 | 無媒體 PROJECT CRUD **已實作**。尚缺既有媒體紀錄的安全變更，以及圖片／影片上傳、替換、刪除／還原。禁止讓無媒體 serializer 清空附件。 |
+| **P0-09b** | `project.formData.projects[].img` 之 S3 實體影片上傳（`type=2`） | P0-09 之圖片（`type=1`）、影片連結（`type=3`）、清除（`type=0`）與既有媒體保留已於 2026-12-14 通過真實網站驗證；僅剩 S3 實體影片上傳流程（`type=2`）尚未實作。 |
 | **P0-10** | CUSTOM `IMAGE=4`／`MAGAZINE=5` 可持久化內容 | `custom_themes.py` 有離線 encoder；IMAGE 曾有 raw native 測試，但**沒有 SDK／CLI／HTTP CRUD writer**；MAGAZINE raw POST 未成功。需確認 2 個內容位置與媒體生命週期，實作原生 CRUD、GET 比對與還原。 |
 | **P0-11** | CUSTOM `CLASSIC=1`／`BANNER=2` 的媒體欄位、跨版型轉換 | 單筆無媒體 CLASSIC／BANNER CRUD **已實作**，TEXT 亦已實作；但非 `type:0` 媒體及已有 CUSTOM 的 theme 轉換**沒有** writer。只補缺少的行為，不重做既有 TEXT／no-media CRUD。 |
 | **P0-12** | `portfolio.formData.portfolios[]` **既有** LINK 名稱／URL 修改、FILE 更換／重新命名 | `mutate_portfolio()` 只有 LINK CREATE／單筆 DELETE；FILE 上傳與 DELETE 另有實作。沒有現有項目的 UPDATE／安全替換路徑。需保留其他附件與順序，不得用無法確認的刪除重建冒充 UPDATE。 |
@@ -63,7 +61,7 @@ P0-07 驗證通過後才開始 P0-08。
 ## D. 明確排除：已有實作，只有真實網站驗證尚未完成
 
 - **FOREIGN LANGUAGE CREATE／DELETE：** 既有 SDK 原生 POST／DELETE 已實作；尚缺「唯一未占用 type」在真實 104 的完整 CRUD、獨立 GET 與還原。屬**待真實驗證**，不能重新列成「未實作」。
-- **P0-07 CERTIFICATE association browser-only connect/disconnect：** 已有官方 Vuex dispatch writer；尚未通過真實站點驗證，不能當作完整網站 CRUD 支援。
+- **P0-07 CERTIFICATE association 與 P0-09 PROJECT 媒體（圖片／影片連結／清除）：** 皆已實作並於 2026-12-14 通過真實 104 網站雙獨立 session CRUD、獨立 GET 與精確還原；**P0-08** 外語證照關聯已確認由 104 官方前端下線並由 P0-07 取代。
 - **CUSTOM CLASSIC／BANNER 無媒體 CRUD、TEXT CRUD、UNDER18 POST／PUT：** 已有 SDK writer；其中部分仍只有合成測試。不能重做來充當實作新進度。
 - **PROJECT 無媒體 CRUD、PORTFOLIO LINK CREATE／DELETE、FILE 上傳／DELETE、轉檔請求／狀態查詢、BIO、CERTIFICATE 文字、INFO 已映射欄位、各類既有 record CRUD／排序：** 有實際程式路徑；真實驗證證據另見 [104 editor coverage](tw104-editor-coverage.md)。
 - `info.formData.info.age`、簽名附件 URL、履歷完成度等可能是**唯讀／衍生**值，不能直接算成「未實作的可編輯欄位」。

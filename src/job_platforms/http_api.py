@@ -2015,8 +2015,6 @@ def create_app(
                 return cached["result"]
             try:
                 client = request.app.state.client
-                if not isinstance(client.transport, BrowserTransport):
-                    raise UnsupportedWrite("Certificate links require browser mode")
                 before = await client.get_resume(resume_id)
                 if not revision_matches(before, expected):
                     raise HTTPException(412, "Resume changed since prior read")
@@ -2062,13 +2060,14 @@ def create_app(
         dependencies=[Depends(authorize)],
     )
     async def disconnect_certificate(
-        resume_id: str, record_id: int, request: Request,
+        resume_id: str, record_id: str, request: Request,
         if_match: str | None = Header(default=None, alias="If-Match"),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ):
+        parsed_id: int | str = int(record_id) if record_id.isdecimal() else record_id
         return await native_certificate_link_action(
             resume_id, request, "disconnect", ids=None,
-            record_id=record_id, if_match=if_match,
+            record_id=parsed_id, if_match=if_match,
             idempotency_key=idempotency_key,
         )
 

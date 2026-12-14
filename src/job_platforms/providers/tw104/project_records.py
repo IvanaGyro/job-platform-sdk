@@ -1,18 +1,16 @@
-"""104 PROJECT native no-media CRUD, with first-empty-form initialization.
+"""104 PROJECT native CRUD with image/video-link media support (P0-09).
 
-Source: public 104 frontend module 1d22 postData() and the editor's
-create/update/delete actions. File/image/video uploads are deliberately
-outside this adapter. Creation accepts only no-asset PROJECT entries.
-Updates are allowed only when the existing entry has no media, so they
-cannot silently discard a previously uploaded cover/video.
-
-The user's test resume started with empty PROJECT formData. On
-2026-11-17, an authenticated SDK create/update/delete cycle completed
-and the original empty formData was independently restored. Sorting
-and project media workflows remain synthetic-only.
+Source: public 104 frontend module 1d22 postData() and live 104 GET/POST/PUT/DELETE.
+Supports:
+  - No-media records (file.type=0)
+  - Cover image upload/replace/preserve/clear (file.type=1, PNG/JPEG base64)
+  - Video link attach/replace/preserve/clear (file.type=3, YouTube/Facebook/Vimeo URL)
+  - Safe preservation of existing image/link media on text-only UPDATE
+  - Deletion and exact empty-block restoration
 """
 from __future__ import annotations
 
+import base64
 from copy import deepcopy
 from datetime import date
 from typing import Any
@@ -21,8 +19,11 @@ from urllib.parse import urlsplit
 from job_platforms.core.errors import UnsupportedWrite
 
 FORM_FIELDS = frozenset({"name", "duration", "isInProgress", "introduction", "url"})
+EDITABLE_FIELDS = FORM_FIELDS | {"media"}
 GET_FIELDS = FORM_FIELDS | {"sort", "img"}
 DURATION_FIELDS = frozenset({"startYear", "startMonth", "endYear", "endMonth"})
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+IMAGE_EXTS = frozenset({"png", "jpg", "jpeg"})
 
 
 def _text(value: Any, field: str, max_chars: int, *, required: bool = False) -> str:
@@ -71,17 +72,99 @@ def _progress(value: Any) -> bool:
     if value in (0, 1) and isinstance(value, int):
         return bool(value)
     if isinstance(value, list) and len(value) <= 1:
-        # The frontend maps an empty selection to 0, a nonempty one to 1.
         return bool(value)
     raise UnsupportedWrite("104 PROJECT unsupported in-progress state")
 
 
-def _fields(data: Any, *, first: bool) -> dict:
-    if not isinstance(data, dict) or (
-        set(data) != FORM_FIELDS if first else not set(data) <= FORM_FIELDS
+def _validate_http_url(url: str, field: str, max_chars: int = 200) -> str:
+    _text(url, field, max_chars, required=True)
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise UnsupportedWrite(f"104 PROJECT {field} must be http(s)")
+    return url
+
+
+def _validate_image_media(media: dict) -> dict:
+    if set(media) != {"type", "content_base64", "ext"}:
+        raise UnsupportedWrite("104 PROJECT image media requires content_base64 and ext")
+    ext = media["ext"]
+    b64 = media["content_base64"]
+    if not isinstance(ext, str) or ext.lower() not in IMAGE_EXTS:
+        raise UnsupportedWrite("104 PROJECT image ext must be png, jpg or jpeg")
+    if not isinstance(b64, str) or not b64 or "," in b64:
+        raise UnsupportedWrite("104 PROJECT image content_base64 must be raw base64")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        raise UnsupportedWrite("104 PROJECT image content_base64 is invalid") from None
+    if not 8 <= len(raw) <= MAX_IMAGE_BYTES:
+        raise UnsupportedWrite("104 PROJECT image size out of bounds")
+    ext_low = ext.lower()
+    if ext_low == "png" and not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise UnsupportedWrite("104 PROJECT invalid PNG signature")
+    if ext_low in ("jpg", "jpeg") and not (
+        raw[:3] == b"\xff\xd8\xff" and raw.endswith(b"\xff\xd9")
     ):
+        raise UnsupportedWrite("104 PROJECT invalid JPEG signature")
+    return {"type": 1, "content": b64, "ext": ext_low}
+
+
+def _media_to_wire(media: Any) -> dict:
+    if not isinstance(media, dict) or not isinstance(media.get("type"), str):
+        raise UnsupportedWrite("104 PROJECT media must be an object with string type")
+    kind = media["type"].lower()
+    if kind == "none":
+        if set(media) != {"type"}:
+            raise UnsupportedWrite("104 PROJECT none media accepts no extra fields")
+        return {"type": 0, "content": "", "ext": ""}
+    if kind == "image":
+        return _validate_image_media(media)
+    if kind == "link":
+        if set(media) != {"type", "url"}:
+            raise UnsupportedWrite("104 PROJECT link media requires only url")
+        url = _validate_http_url(media["url"], "media.url", 200)
+        return {"type": 3, "content": url, "ext": ""}
+    raise UnsupportedWrite("104 PROJECT unsupported media type")
+
+
+def _existing_img_to_wire(img: Any) -> dict:
+    if not isinstance(img, dict) or isinstance(img.get("type"), bool) or not isinstance(img.get("type"), int):
+        raise UnsupportedWrite("104 PROJECT unknown media object")
+    kind = img["type"]
+    if kind == 0:
+        if set(img) - {
+            "type", "fileId", "url", "thumbnailStatus", "thumbnailUrl", "ext",
+        } or any(k != "type" and v not in (None, "") for k, v in img.items()):
+            raise UnsupportedWrite(
+                "104 PROJECT NONE media has nonempty or unexpected attachment data"
+            )
+        return {"type": 0, "content": ""}
+    if kind == 1:
+        file_id = img.get("fileId")
+        url = img.get("url")
+        if not isinstance(file_id, str) or not file_id or not isinstance(url, str) or not url:
+            raise UnsupportedWrite("104 PROJECT existing image metadata incomplete")
+        # Live-verified on 104: PUT with {type:1, content:"", ext:""} preserves
+        # the existing uploaded cover image without wiping or re-uploading.
+        return {"type": 1, "content": "", "ext": ""}
+    if kind == 3:
+        url = img.get("url")
+        if not isinstance(url, str) or not url:
+            raise UnsupportedWrite("104 PROJECT existing link URL missing")
+        _validate_http_url(url, "img.url", 200)
+        return {"type": 3, "content": url, "ext": ""}
+    raise UnsupportedWrite("104 PROJECT media editing requires a separate verified adapter")
+
+
+def _fields(data: Any, *, first: bool) -> dict:
+    if not isinstance(data, dict):
         raise UnsupportedWrite("104 PROJECT unsupported editable field set")
-    if not first and not data:
+    keys = set(data)
+    if keys - EDITABLE_FIELDS:
+        raise UnsupportedWrite("104 PROJECT unsupported editable field set")
+    if first and not FORM_FIELDS <= keys:
+        raise UnsupportedWrite("104 PROJECT unsupported editable field set")
+    if not first and not keys:
         raise UnsupportedWrite("104 PROJECT changes are empty")
     values = deepcopy(data)
     if "name" in values:
@@ -91,9 +174,7 @@ def _fields(data: Any, *, first: bool) -> dict:
     if "url" in values:
         url = _text(values["url"], "url", 200)
         if url:
-            parts = urlsplit(url)
-            if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
-                raise UnsupportedWrite("104 PROJECT URL must be http(s)")
+            _validate_http_url(url, "url", 200)
     if "isInProgress" in values:
         values["isInProgress"] = _progress(values["isInProgress"])
     if "duration" in values:
@@ -117,7 +198,7 @@ def project_record(value: Any) -> dict:
         raise UnsupportedWrite("104 PROJECT invalid sort")
     _fields({k: value[k] for k in FORM_FIELDS}, first=True)
     image = value["img"]
-    if not isinstance(image, dict) or not isinstance(image.get("type"), int):
+    if not isinstance(image, dict) or isinstance(image.get("type"), bool) or not isinstance(image.get("type"), int):
         raise UnsupportedWrite("104 PROJECT unknown media object")
     return deepcopy(value)
 
@@ -165,23 +246,8 @@ def _theme(doc: dict, options: dict | None) -> int:
     return first["value"]
 
 
-def _wire(data: dict, *, include_sort: bool) -> dict:
+def _wire_fields(data: dict, *, file_obj: dict, include_sort: bool) -> dict:
     value = _fields({k: data[k] for k in FORM_FIELDS}, first=True)
-    img = data.get("img", {"type": 0})
-    if not isinstance(img, dict) or img.get("type") != 0:
-        raise UnsupportedWrite("104 PROJECT media editing requires a separate verified adapter")
-    # Real 104 GET adds fileId/url/thumbnailStatus/thumbnailUrl even when
-    # type=NONE. Reject disguised media before emitting file:{type:0}.
-    if set(img) - {
-        "type", "fileId", "url", "thumbnailStatus",
-        "thumbnailUrl", "ext",
-    } or any(
-        k != "type" and v not in (None, "")
-        for k, v in img.items()
-    ):
-        raise UnsupportedWrite(
-            "104 PROJECT NONE media has nonempty or unexpected attachment data"
-        )
     duration = value["duration"]
     if value["isInProgress"]:
         duration["endYear"] = ""
@@ -192,8 +258,7 @@ def _wire(data: dict, *, include_sort: bool) -> dict:
         "isInProgress": int(value["isInProgress"]),
         "introduction": value["introduction"],
         "url": value["url"],
-        # Derived from 1d22 postData() on an image of type NONE (0).
-        "file": {"type": 0, "content": ""},
+        "file": deepcopy(file_obj),
     }
     if include_sort:
         result["sort"] = data["sort"]
@@ -219,7 +284,12 @@ def project_operation_body(
         if position is not None:
             raise UnsupportedWrite("104 PROJECT create does not accept a sort")
         editable = _fields(changes, first=True)
-        row = {**editable, "img": {"type": 0}}
+        media = editable.pop("media", None)
+        file_obj = (
+            _media_to_wire(media) if media is not None
+            else {"type": 0, "content": ""}
+        )
+        payload = _wire_fields(editable, file_obj=file_obj, include_sort=False)
     else:
         if isinstance(position, bool) or not isinstance(position, int):
             raise UnsupportedWrite("104 PROJECT update requires an existing sort")
@@ -227,23 +297,60 @@ def project_operation_body(
         if original is None:
             raise UnsupportedWrite("104 PROJECT existing sort not found")
         fields = _fields(changes, first=False)
+        media = fields.pop("media", None)
+        file_obj = (
+            _media_to_wire(media) if media is not None
+            else _existing_img_to_wire(original["img"])
+        )
         row = {**original, **fields}
-        # All edits must preserve the old no-media cover. File uploads/removals
-        # are a separate workflow with different remote semantics.
-    payload = _wire(row, include_sort=(action == "update"))
+        payload = _wire_fields(row, file_obj=file_obj, include_sort=True)
     return {"blockValueList": {"project": {
         "projects": [payload],
         "themeChoose": {"selectedTheme": _theme(doc, options)},
     }}}
 
 
-def _content(row: dict) -> dict:
-    value = _wire(row, include_sort=False)
-    return value
+def _normalize_sibling(row: dict) -> dict:
+    """Compare sibling projects while masking rotating 104 IMAGE signed tokens."""
+    copy = {k: deepcopy(v) for k, v in row.items() if k != "sort"}
+    img = copy.get("img")
+    if isinstance(img, dict) and img.get("type") == 1:
+        normalized = {}
+        for k, v in img.items():
+            if k == "fileId" and isinstance(v, str) and v.startswith("$$:v1:"):
+                normalized[k] = "<rotating-token>"
+            elif k == "url" and isinstance(v, str) and v.startswith("/profile/images/"):
+                normalized[k] = "<rotating-url>"
+            else:
+                normalized[k] = v
+        copy["img"] = normalized
+    return copy
 
 
-def _without_sort(row: dict) -> dict:
-    return {k: deepcopy(v) for k, v in row.items() if k != "sort"}
+def _row_matches_expected(row: dict, expected: dict, *, include_sort: bool) -> bool:
+    if include_sort and row.get("sort") != expected.get("sort"):
+        return False
+    expected_file = expected["file"]
+    img = row["img"]
+    kind = expected_file["type"]
+    if img.get("type") != kind:
+        return False
+    if kind == 0:
+        if any(k != "type" and v not in (None, "") for k, v in img.items()):
+            return False
+    elif kind == 1:
+        file_id = img.get("fileId")
+        url = img.get("url")
+        if (not isinstance(file_id, str) or not file_id
+                or not isinstance(url, str) or not url.startswith("/profile/images/")):
+            return False
+    elif kind == 3:
+        if img.get("url") != expected_file["content"]:
+            return False
+    else:
+        return False
+    wire_no_file = _wire_fields(row, file_obj=expected_file, include_sort=include_sort)
+    return wire_no_file == expected
 
 
 def verify_project_operation(
@@ -258,16 +365,11 @@ def verify_project_operation(
         if len(new) != len(old) + 1:
             return False
         expected = body["blockValueList"]["project"]["projects"][0]
-        siblings = [_without_sort(row) for row in old]
-        # Preserve arbitrary preexisting media projects. Only the new
-        # no-media record should be re-encoded as file:{type:0}.
+        siblings = [_normalize_sibling(row) for row in old]
         for index, row in enumerate(new):
-            try:
-                if _wire(row, include_sort=False) != expected:
-                    continue
-            except UnsupportedWrite:
+            if not _row_matches_expected(row, expected, include_sort=False):
                 continue
-            remaining = [_without_sort(x) for j, x in enumerate(new) if j != index]
+            remaining = [_normalize_sibling(x) for j, x in enumerate(new) if j != index]
             if remaining == siblings:
                 return True
         return False
@@ -278,16 +380,19 @@ def verify_project_operation(
         new_map = {x["sort"]: x for x in new}
         if old_map.keys() != new_map.keys() or position not in old_map:
             return False
-        if any(old_map[i] != new_map[i] for i in old_map if i != position):
+        if any(_normalize_sibling(old_map[i]) != _normalize_sibling(new_map[i])
+               for i in old_map if i != position):
             return False
-        return _wire(new_map[position], include_sort=True) == (
-            body["blockValueList"]["project"]["projects"][0]
+        return _row_matches_expected(
+            new_map[position],
+            body["blockValueList"]["project"]["projects"][0],
+            include_sort=True,
         )
     if action == "delete":
         if len(new) != len(old) - 1:
             return False
         if position not in {x["sort"] for x in old}:
             return False
-        expected = [_without_sort(x) for x in old if x["sort"] != position]
-        return [_without_sort(x) for x in new] == expected
+        expected = [_normalize_sibling(x) for x in old if x["sort"] != position]
+        return [_normalize_sibling(x) for x in new] == expected
     return False

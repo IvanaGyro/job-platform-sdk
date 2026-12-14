@@ -240,5 +240,126 @@ class ProjectTests(unittest.IsolatedAsyncioTestCase):
         ))
 
 
+SAMPLE_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+)
+
+
+class ProjectMediaTests(unittest.TestCase):
+    def test_create_image_and_preserve_on_text_update(self):
+        create_changes = {
+            **deepcopy(CHANGES),
+            "media": {
+                "type": "image",
+                "content_base64": SAMPLE_PNG_B64,
+                "ext": "PNG",
+            },
+        }
+        body = project_operation_body(
+            EMPTY, "create", changes=create_changes, options=OPTIONS,
+        )
+        file_obj = body["blockValueList"]["project"]["projects"][0]["file"]
+        self.assertEqual(file_obj, {"type": 1, "content": SAMPLE_PNG_B64, "ext": "png"})
+
+        after_create = deepcopy(EMPTY)
+        after_create["resumeTimestamp"] = 101
+        after_create["project"]["formData"] = {
+            "themeChoose": {"selectedTheme": {"text": "One", "value": 1, "name": "ProjectTheme1Column"}},
+            "projects": [{
+                **deepcopy(CHANGES),
+                "isInProgress": [],
+                "img": {
+                    "type": 1,
+                    "fileId": "$$:v1:tokenA",
+                    "url": "/profile/images/tokenA.png",
+                    "thumbnailStatus": "",
+                    "thumbnailUrl": "",
+                },
+                "sort": 1,
+            }],
+        }
+        self.assertTrue(verify_project_operation(
+            EMPTY, after_create, "create", body=body, position=None,
+        ))
+
+        update_body = project_operation_body(
+            after_create, "update", position=1, changes={"name": "Renamed With Image"},
+        )
+        self.assertEqual(
+            update_body["blockValueList"]["project"]["projects"][0]["file"],
+            {"type": 1, "content": "", "ext": ""},
+        )
+        after_update = deepcopy(after_create)
+        after_update["resumeTimestamp"] = 102
+        after_update["project"]["formData"]["projects"][0]["name"] = "Renamed With Image"
+        after_update["project"]["formData"]["projects"][0]["img"]["fileId"] = "$$:v1:tokenB"
+        after_update["project"]["formData"]["projects"][0]["img"]["url"] = "/profile/images/tokenB.png"
+        self.assertTrue(verify_project_operation(
+            after_create, after_update, "update", body=update_body, position=1,
+        ))
+
+    def test_video_link_preserve_and_clear_to_none(self):
+        yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        link_body = project_operation_body(
+            POPULATED, "update", position=1,
+            changes={"media": {"type": "link", "url": yt_url}},
+        )
+        self.assertEqual(
+            link_body["blockValueList"]["project"]["projects"][0]["file"],
+            {"type": 3, "content": yt_url, "ext": ""},
+        )
+        after_link = deepcopy(POPULATED)
+        after_link["resumeTimestamp"] = 101
+        after_link["project"]["formData"]["projects"][0]["img"] = {
+            "type": 3,
+            "fileId": "",
+            "url": yt_url,
+            "thumbnailStatus": "",
+            "thumbnailUrl": "",
+        }
+        self.assertTrue(verify_project_operation(
+            POPULATED, after_link, "update", body=link_body, position=1,
+        ))
+
+        # Text-only update preserves existing video link.
+        keep_body = project_operation_body(
+            after_link, "update", position=1, changes={"name": "Video Link Kept"},
+        )
+        self.assertEqual(
+            keep_body["blockValueList"]["project"]["projects"][0]["file"],
+            {"type": 3, "content": yt_url, "ext": ""},
+        )
+
+        # Clear media back to NONE (type=0).
+        clear_body = project_operation_body(
+            after_link, "update", position=1, changes={"media": {"type": "none"}},
+        )
+        self.assertEqual(
+            clear_body["blockValueList"]["project"]["projects"][0]["file"],
+            {"type": 0, "content": "", "ext": ""},
+        )
+        after_clear = deepcopy(POPULATED)
+        after_clear["resumeTimestamp"] = 102
+        self.assertTrue(verify_project_operation(
+            after_link, after_clear, "update", body=clear_body, position=1,
+        ))
+
+    def test_rejects_invalid_media_payloads(self):
+        invalid_media = [
+            {"type": "video", "content_base64": "abc"},
+            {"type": "image", "content_base64": f"data:image/png;base64,{SAMPLE_PNG_B64}", "ext": "png"},
+            {"type": "image", "content_base64": "not-valid-base64!!!", "ext": "png"},
+            {"type": "image", "content_base64": SAMPLE_PNG_B64, "ext": "gif"},
+            {"type": "link", "url": "ftp://example.com/not-http"},
+            {"type": "none", "extra": 1},
+            "not-a-dict",
+        ]
+        for media in invalid_media:
+            with self.subTest(media=media), self.assertRaises(UnsupportedWrite):
+                project_operation_body(
+                    POPULATED, "update", position=1, changes={"media": media},
+                )
+
+
 if __name__=="__main__":
     unittest.main()

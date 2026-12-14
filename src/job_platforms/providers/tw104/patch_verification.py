@@ -40,6 +40,37 @@ def stable_block_equal(before: dict, after: dict, block: str) -> bool:
     )
 
 
+def verify_optional_block_sidebar_transition(
+    before: dict, after: dict, section: str,
+) -> bool:
+    """Protect sidebar while allowing 104's exact block activation toggle.
+
+    Real 104 appends ``{"id": section}`` to ``sidebar`` when an optional empty
+    block (e.g. ``certificate``, ``project``) becomes populated, and removes it
+    when the block collapses back to ``{}``. Any other sidebar mutation fails.
+    """
+    if ("sidebar" in before) != ("sidebar" in after):
+        return False
+    if "sidebar" not in before:
+        return True
+    old = before["sidebar"]
+    new = after["sidebar"]
+    if old == new:
+        return True
+    if not isinstance(old, list) or not isinstance(new, list):
+        return False
+    before_empty = before.get(section, {}).get("formData") == {}
+    after_empty = after.get(section, {}).get("formData") == {}
+    if before_empty and not after_empty:
+        already = any(isinstance(r, dict) and r.get("id") == section for r in old)
+        return (not already) and new == [*old, {"id": section}]
+    if not before_empty and after_empty:
+        return new == [
+            r for r in old if not (isinstance(r, dict) and r.get("id") == section)
+        ]
+    return False
+
+
 def verify_untouched_blocks(
     before: dict, after: dict, *, changed: str | tuple[str, ...],
 ) -> bool:

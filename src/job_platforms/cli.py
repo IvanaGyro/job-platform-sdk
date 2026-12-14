@@ -37,13 +37,13 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     cert_write = sub.add_parser(
         "certificate-links",
-        help="P0-07 certificate connect/disconnect via official browser Vuex",
+        help="P0-07 certificate connect/disconnect via official 104 API",
     )
     cert_write.add_argument("resume_id")
     cert_write.add_argument("action", choices=["connect", "disconnect"])
     cert_write.add_argument("--ids-file", default=None,
                             help="Private JSON list of account-owned certificate IDs")
-    cert_write.add_argument("--record-id", type=int, default=None)
+    cert_write.add_argument("--record-id", default=None)
     cert_write.add_argument("--if-match", required=True)
     cert_write.add_argument("--confirm",
                             choices=["experimental-certificate-association-write"],
@@ -56,7 +56,7 @@ def _parser() -> argparse.ArgumentParser:
         "action", choices=["connect", "disconnect", "disconnect-other"],
     )
     cert_plan.add_argument("--ids-file", default=None)
-    cert_plan.add_argument("--record-id", type=int, default=None)
+    cert_plan.add_argument("--record-id", default=None)
     layout = sub.add_parser(
         "custom-layout",
         help="104 CLASSIC/BANNER single no-media CUSTOM slot CRUD (experimental)",
@@ -257,7 +257,9 @@ async def _run(args):
         elif args.action == "disconnect":
             if args.record_id is None or args.ids_file is not None:
                 raise ValueError("Disconnect requires --record-id only")
-            operation = certificate_disconnect_plan(args.record_id)
+            rec_id = (int(args.record_id) if isinstance(args.record_id, str)
+                      and args.record_id.isdecimal() else args.record_id)
+            operation = certificate_disconnect_plan(rec_id)
         else:
             if args.record_id is not None or args.ids_file is not None:
                 raise ValueError("Disconnect-other takes no identifier")
@@ -430,8 +432,6 @@ async def _run(args):
                 acknowledge_identity_write=True,
             )
         elif args.command == "certificate-links":
-            if args.transport != "browser":
-                raise ValueError("Certificate associations require the official browser")
             if (args.action == "connect") != (args.ids_file is not None):
                 raise ValueError("Connect requires --ids-file only")
             if (args.action == "disconnect") != (args.record_id is not None):
@@ -442,9 +442,11 @@ async def _run(args):
                 raise ValueError("Disconnect cannot include --ids-file")
             ids = (json.loads(Path(args.ids_file).read_text(encoding="utf-8"))
                    if args.ids_file is not None else None)
+            rec_id = (int(args.record_id) if isinstance(args.record_id, str)
+                      and args.record_id.isdecimal() else args.record_id)
             result = await client.mutate_certificate_connections(
                 args.resume_id, args.action, ids=ids,
-                record_id=args.record_id,
+                record_id=rec_id,
                 expected_timestamp=args.if_match.strip('"'),
             )
         elif args.command == "certificate-block":

@@ -196,6 +196,7 @@ class BrowserTransport:
                         try { data = JSON.parse(text); } catch(e) {}
                     }
                     return {status:r.status, content_type:type, data,
+                            empty_body: text === '',
                             profile_version:r.headers.get('104-profile-ver')};
                 }""",
                 {"path": path, "method": method,
@@ -226,6 +227,12 @@ class BrowserTransport:
             raise VerificationError(
                 "104 browser write returned a transient/server error; "
                 "inspect before retrying"
+            )
+        if write and status == 204 and response.get("empty_body", response["data"] is None):
+            return BrowserResponse(
+                status=204,
+                content_type=response["content_type"],
+                data=None,
             )
         if write and response["data"] is None and 200 <= status < 300:
             raise VerificationError(

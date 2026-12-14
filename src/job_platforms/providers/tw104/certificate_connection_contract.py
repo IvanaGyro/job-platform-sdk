@@ -16,16 +16,24 @@ No network write is permitted by this module.
 from __future__ import annotations
 
 from copy import deepcopy
+import re
 from typing import Any
 
 from job_platforms.core.errors import UnsupportedWrite
 
 MAX_SELECTION = 20  # Source UI importLimit=20 (official certificate editor)
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
 
 
-def _id(value: Any) -> int:
+def _id(value: Any) -> int | str:
+    if isinstance(value, str):
+        if _UUID_RE.fullmatch(value.lower()):
+            return value
+        raise UnsupportedWrite("104 certification link ID must be a UUID or positive integer")
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise UnsupportedWrite("104 certification link ID must be a positive integer")
+        raise UnsupportedWrite("104 certification link ID must be a UUID or positive integer")
     return value
 
 

@@ -60,7 +60,11 @@ class CurlCffiTransport:
             impersonate=cls.IMPERSONATE, trust_env=False, proxy=proxy_url,
             cookies=cookies, headers={
                 "Accept": "application/json, text/plain, */*",
+                "Origin": cls.ORIGIN,
                 "Referer": "https://pda.104.com.tw/profile",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "cors",
+                "Sec-Fetch-Dest": "empty",
                 "User-Agent": user_agent,
             },
         ), allow_writes=allow_writes)
@@ -196,6 +200,8 @@ class CurlCffiTransport:
             if version:
                 self._profile_version = version
             content_type = response.headers.get("content-type", "").split(";")[0].lower()
+            if write and status == 204 and not getattr(response, "content", b""):
+                return BrowserResponse(status=204, content_type=content_type, data=None)
             if content_type != "application/json" and not content_type.endswith("+json"):
                 if write:
                     raise VerificationError(

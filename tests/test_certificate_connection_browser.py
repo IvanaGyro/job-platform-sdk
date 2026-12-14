@@ -1,4 +1,4 @@
-"""P0-07 official frontend Vuex certificate link operations, synthetic only."""
+"""P0-07 official 104 PDA BFF certificate link operations (unit tests)."""
 import asyncio
 from copy import deepcopy
 import unittest
@@ -12,60 +12,96 @@ from job_platforms.providers.tw104.auth import AuthConfig
 from job_platforms.providers.tw104.client import Resume104Client
 from job_platforms.providers.tw104.certificate_connection_records import (
     linked_certificate_ids, verify_certificate_association,
+    verify_certificate_sidebar_transition,
 )
-from job_platforms.providers.tw104.transport import BrowserTransport
+from job_platforms.providers.tw104.transport import BrowserResponse
 
 TOKEN = "synthetic-certification-bearer-000000000001"
+UUID_1 = "11111111-1111-4111-8111-111111111111"
+UUID_2 = "22222222-2222-4222-8222-222222222222"
+
 BASE = {
     "resume": {"vno": "synthetic"}, "resumeTimestamp": 100,
     "bio": {"formData": {"bio": {"chi": "Unchanged", "eng": ""}}},
+    "sidebar": [{"id": "info", "completed": True}, {"id": "bio"}, {"id": "certificate"}],
     "certificate": {"formData": {
         "themeChoose": {"selectedTheme": {"value": 1, "text": "Theme"}},
         "certificate": {"certifications": [], "certificates": [], "others": "Synthetic"},
     }},
 }
 
+EMPTY_CERT_BASE = {
+    "resume": {"vno": "synthetic"}, "resumeTimestamp": 200,
+    "bio": {"formData": {"bio": {"chi": "Unchanged", "eng": ""}}},
+    "sidebar": [{"id": "info", "completed": True}, {"id": "bio"}],
+    "certificate": {"formData": {}, "success": True},
+}
+
 
 def groups(ids):
-    return ([{"category": 7, "items": [{"id": n, "name": "Synthetic"} for n in ids]}]
+    return ([{"category": "更多資格認證", "items": [{"id": n, "name": "Synthetic"} for n in ids]}]
             if ids else [])
 
 
-class Page:
-    def __init__(self, owner, fail=False, collateral=False):
+class FakeCertTransport:
+    def __init__(self, owner, *, owned=(11, 22, UUID_1, UUID_2), fail=False, collateral=False):
         self.owner = owner
+        self.owned = list(owned)
         self.calls = []
         self.fail = fail
         self.collateral = collateral
 
-    async def evaluate(self, script, values):
-        self.calls.append(deepcopy(values))
-        assert "form/certificate/setCertificationConnect" in script
-        assert "form/certificate/deleteCertificationConnect" in script
-        assert "form/certificate/getCertificationList" in script
-        assert values["vno"] == "synthetic"
+    async def get_json(self, path, *, params=None):
+        if path == "/api/certifications":
+            return {"data": [{"id": i, "name": "Synthetic"} for i in self.owned], "metadata": {}}
+        raise AssertionError(f"Unexpected GET {path}")
+
+    async def request(self, method, path, *, params=None, json_data=None, **kwargs):
+        self.calls.append({"method": method, "path": path, "json": deepcopy(json_data)})
         if self.fail:
-            raise RuntimeError("Simulated remote ambiguous response: must not log private values")
+            raise VerificationError(
+                "104 HTTP write outcome unknown; inspect before retrying"
+            )
         currently = set(linked_certificate_ids(self.owner.doc))
-        if values["action"] == "connect":
-            ids = values["ids"]
-            assert set(ids) <= {11, 22}
+        if method == "PUT" and path == "/api/user-resumes/synthetic/certifications":
+            ids = json_data["certIds"]
+            assert set(ids) <= set(self.owned)
             new_ids = ids
+            was_empty = self.owner.doc["certificate"]["formData"] == {}
+            if was_empty:
+                self.owner.doc["certificate"]["formData"] = {
+                    "themeChoose": {"selectedTheme": {"value": 1, "text": "列表式"}},
+                    "certificate": {"others": "", "certifications": groups(new_ids)},
+                }
+                if not any(r.get("id") == "certificate" for r in self.owner.doc["sidebar"]):
+                    self.owner.doc["sidebar"].append({"id": "certificate"})
+            else:
+                self.owner.doc["certificate"]["formData"]["certificate"]["certifications"] = groups(new_ids)
+        elif method == "DELETE" and path.startswith("/api/user-resumes/synthetic/certifications/"):
+            raw_id = path.rsplit("/", 1)[-1]
+            rec_id = int(raw_id) if raw_id.isdecimal() else raw_id
+            assert rec_id in currently
+            remaining = [i for i in currently if i != rec_id]
+            others = self.owner.doc["certificate"]["formData"]["certificate"]["others"]
+            if not remaining and others == "":
+                self.owner.doc["certificate"]["formData"] = {}
+                self.owner.doc["sidebar"] = [
+                    r for r in self.owner.doc["sidebar"] if r.get("id") != "certificate"
+                ]
+            else:
+                self.owner.doc["certificate"]["formData"]["certificate"]["certifications"] = groups(remaining)
         else:
-            assert values["recordId"] in currently
-            new_ids = sorted(currently - {values["recordId"]})
-        self.owner.doc["certificate"]["formData"]["certificate"]["certifications"] = groups(new_ids)
+            raise AssertionError(f"Unexpected {method} {path}")
         self.owner.doc["resumeTimestamp"] += 1
         if self.collateral:
             self.owner.doc["bio"]["formData"]["bio"]["chi"] = "Corrupted"
-        return {"submitted": True}
+        return BrowserResponse(status=204, content_type="", data=None)
 
 
 class Client(Resume104Client):
     def __init__(self, *, doc=BASE, fail=False, collateral=False):
         self.doc = deepcopy(doc)
-        self.page = Page(self, fail=fail, collateral=collateral)
-        self.transport = BrowserTransport(self.page)
+        self.transport = FakeCertTransport(self, fail=fail, collateral=collateral)
         self._write_lock = asyncio.Lock()
 
     async def get_resume(self, resume_id):
@@ -73,11 +109,12 @@ class Client(Resume104Client):
         return deepcopy(self.doc)
 
 
-class P007BrowserTests(unittest.IsolatedAsyncioTestCase):
+class P007ApiTests(unittest.IsolatedAsyncioTestCase):
     def test_grouped_native_get_id_shape(self):
         doc = deepcopy(BASE)
-        doc["certificate"]["formData"]["certificate"]["certifications"] = groups([11, 22])
-        self.assertEqual(linked_certificate_ids(doc), {11, 22})
+        doc["certificate"]["formData"]["certificate"]["certifications"] = groups([UUID_1, 22])
+        self.assertEqual(linked_certificate_ids(doc), {UUID_1, 22})
+        self.assertEqual(linked_certificate_ids(EMPTY_CERT_BASE), set())
         for bad in (
             [{"category": 1, "items": [{"id": True}]}],
             [{"category": 1, "items": [{"id": 11}, {"id": 11}]}],
@@ -92,23 +129,23 @@ class P007BrowserTests(unittest.IsolatedAsyncioTestCase):
     def test_linked_state_verifier_preserves_existing_other_fields(self):
         before = deepcopy(BASE)
         after = deepcopy(BASE)
-        after["certificate"]["formData"]["certificate"]["certifications"] = groups([11])
+        after["certificate"]["formData"]["certificate"]["certifications"] = groups([UUID_1])
         self.assertTrue(verify_certificate_association(
-            before, after, desired_ids=frozenset({11}),
+            before, after, desired_ids=frozenset({UUID_1}),
         ))
         after["certificate"]["formData"]["certificate"]["certificates"] = [
             {"name": "Unexpected other certificate"}
         ]
         self.assertFalse(verify_certificate_association(
-            before, after, desired_ids=frozenset({11}),
+            before, after, desired_ids=frozenset({UUID_1}),
         ))
         after["certificate"]["formData"]["certificate"]["certificates"] = []
         after["certificate"]["formData"]["certificate"]["others"] = "Overwritten"
         self.assertFalse(verify_certificate_association(
-            before, after, desired_ids=frozenset({11}),
+            before, after, desired_ids=frozenset({UUID_1}),
         ))
 
-    async def test_official_frontend_connect_then_disconnect_and_restore(self):
+    async def test_official_api_connect_then_disconnect_and_restore(self):
         client = Client()
         expected = 100
         for action, ids, record_id, target in (
@@ -123,14 +160,40 @@ class P007BrowserTests(unittest.IsolatedAsyncioTestCase):
                     expected_timestamp=expected,
                 )
                 self.assertTrue(result["verified"])
-                self.assertEqual(result["source"], "official_browser_vuex")
+                self.assertEqual(result["source"], "official_104_api")
                 self.assertEqual(result["linked_count"], len(target))
                 self.assertEqual(linked_certificate_ids(client.doc), target)
                 self.assertNotIn("11", str(result))
                 expected += 1
         self.assertEqual(client.doc["certificate"], BASE["certificate"])
         self.assertEqual(client.doc["bio"], BASE["bio"])
-        self.assertEqual(len(client.page.calls), 4)
+        self.assertEqual(len(client.transport.calls), 4)
+
+    async def test_empty_block_uuid_connect_disconnect_and_sidebar_restore(self):
+        client = Client(doc=EMPTY_CERT_BASE)
+        connected = await client.mutate_certificate_connections(
+            "synthetic", "connect", ids=[UUID_1], expected_timestamp=200,
+        )
+        self.assertTrue(connected["verified"])
+        self.assertEqual(linked_certificate_ids(client.doc), {UUID_1})
+        self.assertEqual(client.doc["sidebar"][-1], {"id": "certificate"})
+
+        disconnected = await client.mutate_certificate_connections(
+            "synthetic", "disconnect", record_id=UUID_1, expected_timestamp=201,
+        )
+        self.assertTrue(disconnected["verified"])
+        self.assertEqual(client.doc["certificate"], EMPTY_CERT_BASE["certificate"])
+        self.assertEqual(client.doc["sidebar"], EMPTY_CERT_BASE["sidebar"])
+
+    def test_sidebar_transition_rejects_unexpected_changes(self):
+        before = deepcopy(EMPTY_CERT_BASE)
+        after = deepcopy(EMPTY_CERT_BASE)
+        after["certificate"]["formData"] = {
+            "themeChoose": {"selectedTheme": {"value": 1, "text": "列表式"}},
+            "certificate": {"others": "", "certifications": groups([UUID_1])},
+        }
+        after["sidebar"] = [{"id": "info", "completed": True}, {"id": "certificate"}]
+        self.assertFalse(verify_certificate_sidebar_transition(before, after))
 
     async def test_prewrite_strict_validation_and_stale_guard(self):
         for action, fields, issue in (
@@ -149,22 +212,21 @@ class P007BrowserTests(unittest.IsolatedAsyncioTestCase):
                     await client.mutate_certificate_connections(
                         "synthetic", action, expected_timestamp=100, **fields,
                     )
-                self.assertEqual(client.page.calls, [])
+                self.assertEqual(client.transport.calls, [])
         client = Client()
         with self.assertRaises(ConflictError):
             await client.mutate_certificate_connections(
                 "synthetic", "connect", ids=[11], expected_timestamp=101,
             )
-        self.assertEqual(client.page.calls, [])
+        self.assertEqual(client.transport.calls, [])
 
-    async def test_ambiguous_browser_action_never_retried(self):
+    async def test_ambiguous_action_never_retried(self):
         client = Client(fail=True)
-        with self.assertRaises(VerificationError) as error:
+        with self.assertRaises(VerificationError):
             await client.mutate_certificate_connections(
                 "synthetic", "connect", ids=[11], expected_timestamp=100,
             )
-        self.assertNotIn("private values", str(error.exception))
-        self.assertEqual(len(client.page.calls), 1)
+        self.assertEqual(len(client.transport.calls), 1)
 
     async def test_collateral_resume_mutation_is_not_verified(self):
         client = Client(collateral=True)
@@ -172,7 +234,8 @@ class P007BrowserTests(unittest.IsolatedAsyncioTestCase):
             await client.mutate_certificate_connections(
                 "synthetic", "connect", ids=[11], expected_timestamp=100,
             )
-        self.assertEqual(len(client.page.calls), 1)
+        self.assertEqual(len(client.transport.calls), 1)
+
 
 class P007HTTPTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -201,11 +264,11 @@ class P007HTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_connect_disconnect_and_idempotency(self):
         url = "/v1/tw104/resumes/synthetic/certificate-links"
-        unauth = await self.http.put(url, json={"ids": [11]})
-        first = await self.http.put(url, json={"ids": [11]}, headers=self.headers())
-        replay = await self.http.put(url, json={"ids": [11]}, headers=self.headers())
-        collision = await self.http.put(url, json={"ids": [22]}, headers=self.headers())
-        delete = await self.http.delete(url + "/11", headers=self.headers(
+        unauth = await self.http.put(url, json={"ids": [UUID_1]})
+        first = await self.http.put(url, json={"ids": [UUID_1]}, headers=self.headers())
+        replay = await self.http.put(url, json={"ids": [UUID_1]}, headers=self.headers())
+        collision = await self.http.put(url, json={"ids": [UUID_2]}, headers=self.headers())
+        delete = await self.http.delete(url + "/" + UUID_1, headers=self.headers(
             "synthetic-cert-disconnect-0001", "101",
         ))
         self.assertEqual(
@@ -214,7 +277,7 @@ class P007HTTPTests(unittest.IsolatedAsyncioTestCase):
             (401, 200, 200, 409, 200),
         )
         self.assertEqual(first.json()["linked_count"], 1)
-        self.assertEqual(len(self.client.page.calls), 2)
+        self.assertEqual(len(self.client.transport.calls), 2)
         self.assertEqual(self.client.doc["certificate"], BASE["certificate"])
 
     async def test_preflight_invalid_and_stale_do_not_reserve(self):
@@ -228,7 +291,7 @@ class P007HTTPTests(unittest.IsolatedAsyncioTestCase):
                                     headers=self.headers("synthetic-cert-stale-00001", "99"))
         self.assertEqual((missing.status_code, invalid.status_code, stale.status_code),
                          (428, 422, 412))
-        self.assertEqual(self.client.page.calls, [])
+        self.assertEqual(self.client.transport.calls, [])
         self.assertEqual(self.app.state.idempotency_results, {})
 
     async def test_ambiguous_result_replay_blocked(self):
@@ -239,7 +302,7 @@ class P007HTTPTests(unittest.IsolatedAsyncioTestCase):
         first = await self.http.put(url, json={"ids": [11]}, headers=headers)
         second = await self.http.put(url, json={"ids": [11]}, headers=headers)
         self.assertEqual((first.status_code, second.status_code), (409, 409))
-        self.assertEqual(len(self.client.page.calls), 1)
+        self.assertEqual(len(self.client.transport.calls), 1)
 
     async def test_disabled_writer_uses_no_site_calls(self):
         app = create_app(AuthConfig("unused", "unused"), api_token=TOKEN,
@@ -254,7 +317,7 @@ class P007HTTPTests(unittest.IsolatedAsyncioTestCase):
                 json={"ids": [11]}, headers=self.headers(),
             )
         self.assertEqual(result.status_code, 501)
-        self.assertEqual(app.state.client.page.calls, [])
+        self.assertEqual(app.state.client.transport.calls, [])
 
 
 class P007CLITests(unittest.IsolatedAsyncioTestCase):
@@ -277,7 +340,7 @@ class P007CLITests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "synthetic-private-cert-ids.json"
-            source.write_text(json.dumps([11]), encoding="utf-8")
+            source.write_text(json.dumps([UUID_1]), encoding="utf-8")
             client = Client()
             argv = [
                 "certificate-links", "synthetic", "connect",
@@ -292,6 +355,6 @@ class P007CLITests(unittest.IsolatedAsyncioTestCase):
                     await _run(_parser().parse_args(argv))
             result = json.loads(out.getvalue())
             self.assertTrue(result["verified"])
-            self.assertEqual(client.page.calls[0]["action"], "connect")
+            self.assertEqual(client.transport.calls[0]["method"], "PUT")
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 _parser().parse_args(argv[:-1] + ["unknown-confirmation"])
