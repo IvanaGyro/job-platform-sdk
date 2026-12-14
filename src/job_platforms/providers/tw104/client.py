@@ -40,6 +40,7 @@ from .certificate_connection_records import (
 )
 from .project_records import (
     extract_project_video_upload,
+    is_project_same_type_media_replacement,
     project_records, project_operation_body, verify_project_operation,
 )
 from .portfolio_records import (
@@ -57,7 +58,9 @@ from .custom_layout_records import (
     LAYOUT_THEMES, layout_operation_body, verify_layout_mutation,
 )
 from .custom_rich_records import (
-    RICH_THEMES, rich_operation_body, verify_rich_mutation,
+    RICH_THEMES,
+    is_custom_same_type_image_replacement,
+    rich_operation_body, verify_rich_mutation,
 )
 from .under18_records import under18_operation_body, verify_under18_operation
 from .portfolio_preview import conversion_file_id,convert_status_summary
@@ -931,18 +934,25 @@ class Resume104Client:
                             before, after, changed=("project", "sidebar"),
                         )
                     ):
-                        return {
+                        media_replaced = is_project_same_type_media_replacement(
+                            before, action, body=body, position=position,
+                        )
+                        result = {
                             "resume_id": version,
                             "action": action,
                             "section": "project",
                             "persisted": True,
-                            "verified": True,
+                            "verified": not media_replaced,
                             "atomic": True,
                             "position": (
                                 len(project_records(after)) if action == "create"
                                 else position
                             ),
                         }
+                        if media_replaced:
+                            result["metadata_verified"] = True
+                            result["media_content_verified"] = False
+                        return result
                 except Exception:
                     raise VerificationError(
                         "PROJECT request submitted; read-back unavailable"
@@ -1364,11 +1374,18 @@ class Resume104Client:
                         else before[section]["formData"]["themeChoose"]
                         ["selectedTheme"]["value"]
                     )
-                    return {
+                    media_replaced = is_custom_same_type_image_replacement(
+                        before, action, slot=slot, body=body,
+                    )
+                    result = {
                         "resume_id": version, "section": section,
                         "action": action, "theme": RICH_THEMES[current_theme],
-                        "persisted": True, "verified": True, "atomic": True,
+                        "persisted": True, "verified": not media_replaced, "atomic": True,
                     }
+                    if media_replaced:
+                        result["metadata_verified"] = True
+                        result["media_content_verified"] = False
+                    return result
                 if attempt < 3:
                     await asyncio.sleep(0.75)
             raise VerificationError(

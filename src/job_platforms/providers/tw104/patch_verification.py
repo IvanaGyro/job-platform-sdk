@@ -14,17 +14,65 @@ from .layout_theme import _same_portfolio_ignoring_file_access_tokens
 from .writers import section_data, sidebar_records
 
 # These are the source-observed editable native blocks in a resumeByBlock GET.
-# Snapshot comparison is strict for all but FILE attachment access tokens.
+# Snapshot comparison is strict for all but rotating signed media access tokens
+# on PORTFOLIO FILE, PROJECT image/video, and CUSTOM image attachments.
 PRESERVE_BLOCKS = (
     "info", "education", "experience", "jobCondition", "skill",
     "certificate", "language", "project", "portfolio", "bio",
-    "referrer", "sidebar", "under18",
+    "referrer", "sidebar", "under18", "custom",
     *(f"custom{i}" for i in range(1, 7)),
 )
 
 
+def _normalize_rotating_custom_block(block: Any) -> Any:
+    """Mask only rotating 104 signed tokens on type=1 CUSTOM images; keep LINK strict."""
+    if not isinstance(block, dict):
+        return block
+    copy = deepcopy(block)
+    form = copy.get("formData")
+    if not isinstance(form, dict):
+        return copy
+    custom = form.get("custom")
+    if not isinstance(custom, dict) or not isinstance(custom.get("content"), list):
+        return copy
+    for row in custom["content"]:
+        if not isinstance(row, dict) or not isinstance(row.get("file"), list):
+            continue
+        for f in row["file"]:
+            if isinstance(f, dict) and f.get("type") == 1:
+                if isinstance(f.get("fileId"), str) and f["fileId"].startswith("$$:v1:"):
+                    f["fileId"] = "<rotating-token>"
+                if isinstance(f.get("url"), str) and f["url"].startswith("/profile/images/"):
+                    f["url"] = "<rotating-url>"
+    return copy
+
+
+def _normalize_rotating_project_block(block: Any) -> Any:
+    """Mask only rotating 104 signed tokens on type=1/2 PROJECT media; keep LINK strict."""
+    if not isinstance(block, dict):
+        return block
+    copy = deepcopy(block)
+    form = copy.get("formData")
+    if not isinstance(form, dict) or not isinstance(form.get("projects"), list):
+        return copy
+    for row in form["projects"]:
+        if not isinstance(row, dict):
+            continue
+        img = row.get("img")
+        if isinstance(img, dict) and img.get("type") in (1, 2):
+            if isinstance(img.get("fileId"), str) and img["fileId"].startswith("$$:v1:"):
+                img["fileId"] = "<rotating-token>"
+            if isinstance(img.get("url"), str) and (
+                img["url"].startswith("/profile/images/") or img["url"].startswith("https://")
+            ):
+                img["url"] = "<rotating-url>"
+            if isinstance(img.get("thumbnailUrl"), str) and img["thumbnailUrl"]:
+                img["thumbnailUrl"] = "<rotating-thumb>"
+    return copy
+
+
 def stable_block_equal(before: dict, after: dict, block: str) -> bool:
-    """Compare an entire non-target section, with one proven volatile case."""
+    """Compare an entire non-target section, with proven rotating-token cases."""
     if not isinstance(before, dict) or not isinstance(after, dict):
         return False
     if (block in before) != (block in after):
@@ -33,11 +81,21 @@ def stable_block_equal(before: dict, after: dict, block: str) -> bool:
         return True
     if before[block] == after[block]:
         return True
-    if block != "portfolio":
-        return False
-    return _same_portfolio_ignoring_file_access_tokens(
-        before[block], after[block],
-    )
+    if block == "portfolio":
+        return _same_portfolio_ignoring_file_access_tokens(
+            before[block], after[block],
+        )
+    if block in {f"custom{i}" for i in range(1, 7)}:
+        return (
+            _normalize_rotating_custom_block(before[block])
+            == _normalize_rotating_custom_block(after[block])
+        )
+    if block == "project":
+        return (
+            _normalize_rotating_project_block(before[block])
+            == _normalize_rotating_project_block(after[block])
+        )
+    return False
 
 
 def verify_optional_block_sidebar_transition(

@@ -432,6 +432,28 @@ def _row_matches_expected(row: dict, expected: dict, *, include_sort: bool) -> b
     return wire_no_file == expected
 
 
+def is_project_same_type_media_replacement(
+    before: dict, action: str, *, body: dict, position: int | None,
+) -> bool:
+    """True when UPDATE uploads a new image/video over an existing same-type one.
+
+    Because 104 returns opaque rotating fileId/URL tokens without a content hash,
+    a GET read-back alone cannot prove pixel/byte identity on same-type media
+    replacement.
+    """
+    if action != "update" or type(position) is not int:
+        return False
+    try:
+        expected_file = body["blockValueList"]["project"]["projects"][0]["file"]
+        kind = expected_file["type"]
+        if kind not in (1, 2) or not expected_file.get("content"):
+            return False
+        old = next((x for x in project_records(before) if x["sort"] == position), None)
+        return old is not None and old["img"].get("type") == kind
+    except (UnsupportedWrite, KeyError, TypeError, IndexError):
+        return False
+
+
 def verify_project_operation(
     before: dict, after: dict, action: str, *,
     body: dict, position: int | None,
@@ -462,6 +484,15 @@ def verify_project_operation(
         if any(_normalize_sibling(old_map[i]) != _normalize_sibling(new_map[i])
                for i in old_map if i != position):
             return False
+        if is_project_same_type_media_replacement(
+            before, action, body=body, position=position,
+        ):
+            # Reject an unchanged read-back when a same-type media upload was requested.
+            if (
+                new_map[position]["img"] == old_map[position]["img"]
+                and before.get("resumeTimestamp") == after.get("resumeTimestamp")
+            ):
+                return False
         return _row_matches_expected(
             new_map[position],
             body["blockValueList"]["project"]["projects"][0],

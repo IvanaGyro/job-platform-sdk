@@ -67,6 +67,8 @@ def validate_batch_steps(steps: Any) -> list[dict]:
             if action != "delete":
                 if type(step.get("changes")) is not dict or not step["changes"]:
                     raise UnsupportedWrite("104 batch create/update needs changed fields")
+                if section == "project" and "media" in step["changes"]:
+                    raise UnsupportedWrite("104 batch PROJECT steps exclude media writes")
             elif "changes" in step:
                 raise UnsupportedWrite("104 batch delete takes no changes")
         elif mode == "patch":
@@ -76,8 +78,17 @@ def validate_batch_steps(steps: Any) -> list[dict]:
                 raise UnsupportedWrite("104 batch PATCH requires 1-64 operations")
             try:
                 parsed = [JsonPatchOperation.from_dict(item) for item in ops]
-                if not checked_write_paths(parsed):
+                write_paths = checked_write_paths(parsed)
+                if not write_paths:
                     raise UnsupportedWrite("104 batch PATCH must contain supported writes")
+                if any(
+                    path == "/certificate/formData/certificate/certificates"
+                    or path.startswith("/certificate/formData/certificate/certificates/")
+                    for path in write_paths
+                ):
+                    raise UnsupportedWrite(
+                        "104 batch PATCH excludes certificate association writes"
+                    )
             except (TypeError, KeyError, ValueError, IndexError):
                 raise UnsupportedWrite("104 batch PATCH shape unsupported") from None
         elif mode == "theme":
@@ -162,6 +173,9 @@ async def apply_native_batch(client, resume_id: str | int, steps: list[dict], *,
             if (not isinstance(result, dict) or result.get("verified") is not True
                     or result.get("persisted") is not True):
                 raise VerificationError("104 batch step has no verified persisted change")
+            # Record confirmed persistence before the follow-up snapshot check so
+            # a post-step read failure still surfaces PartialWriteError accurately.
+            completed.append(label)
             after = await client.get_resume(version)
             client._edit_timestamp(after)
             # The SDK writer performed its own read-back, but an external
@@ -176,10 +190,10 @@ async def apply_native_batch(client, resume_id: str | int, steps: list[dict], *,
             if not verify_untouched_blocks(previous, after, changed=touched):
                 raise VerificationError("104 batch post-step snapshot changed unexpectedly")
             previous = after
-            completed.append(label)
         except Exception:
             if completed:
-                raise PartialWriteError(completed, label) from None
+                failed = f"{label}:post-check" if completed[-1] == label else label
+                raise PartialWriteError(completed, failed) from None
             raise
     return {
         "resume_id": version, "verified": True, "persisted": True,

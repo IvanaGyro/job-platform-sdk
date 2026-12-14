@@ -446,6 +446,49 @@ def _file_matches_expected(got: dict, expected_wire: dict) -> bool:
     return False
 
 
+def is_custom_same_type_image_replacement(
+    before: dict, action: str, *, slot: int, body: dict,
+) -> bool:
+    """True when UPDATE uploads a new image over an existing type=1 image slot."""
+    if action != "update":
+        return False
+    try:
+        number = _slot(slot)
+        old = rich_form(before, slot=number)
+        if old is None:
+            return False
+        desired = body["blockValueList"]["custom"]
+        want_theme = desired["themeChoose"]["selectedTheme"]
+        want_content = desired["custom"]["content"]
+        if want_theme == 4:
+            old_files = (
+                old["files"] if old["theme"] == 4
+                else [item["file"] for item in old["items"]]
+            )
+            want_files = want_content[0]["file"]
+            for idx, exp in enumerate(want_files):
+                if (
+                    exp.get("type") == 1 and exp.get("content")
+                    and idx < len(old_files) and old_files[idx].get("type") == 1
+                ):
+                    return True
+            return False
+        old_files = (
+            old["files"] if old["theme"] == 4
+            else [item["file"] for item in old["items"]]
+        )
+        for idx, w_item in enumerate(want_content):
+            exp = w_item["file"][0]
+            if (
+                exp.get("type") == 1 and exp.get("content")
+                and idx < len(old_files) and old_files[idx].get("type") == 1
+            ):
+                return True
+        return False
+    except (UnsupportedWrite, KeyError, TypeError, IndexError):
+        return False
+
+
 def verify_rich_mutation(
     before: dict, after: dict, action: str, *, slot: int, body: dict,
 ) -> bool:
@@ -468,6 +511,13 @@ def verify_rich_mutation(
         action == "update" and (target not in old_set or target not in new_set)
     ):
         return False
+    if is_custom_same_type_image_replacement(before, action, slot=number, body=body):
+        # Reject an unchanged read-back when an image replacement was requested.
+        if (
+            after.get(target) == before.get(target)
+            and before.get("resumeTimestamp") == after.get("resumeTimestamp")
+        ):
+            return False
     try:
         got = rich_form(after, slot=number)
         desired = body["blockValueList"]["custom"]
