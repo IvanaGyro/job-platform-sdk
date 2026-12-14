@@ -5,7 +5,12 @@ import asyncio
 import unittest
 from copy import deepcopy
 
-from job_platforms.core.errors import PartialWriteError, UnsupportedWrite, UpstreamError
+from job_platforms.core.errors import (
+    PartialWriteError,
+    UnsupportedWrite,
+    UpstreamError,
+    VerificationError,
+)
 from job_platforms.providers.tw104.batch_edit import apply_native_batch, validate_batch_steps
 from job_platforms.providers.tw104.client import Resume104Client
 from job_platforms.providers.tw104.custom_rich_records import (
@@ -218,6 +223,460 @@ class PrReviewRegressionTests(unittest.TestCase):
         rotated["custom2"]["formData"]["custom"]["content"][0]["file"][0]["fileId"] = "$$:v1:tokB"
         rotated["custom2"]["formData"]["custom"]["content"][0]["file"][0]["url"] = "/profile/images/tokB.png"
         self.assertTrue(verify_untouched_blocks(base, rotated, changed="custom1"))
+
+
+class NovemberReviewRegressionsTests(unittest.TestCase):
+    """Regression coverage for all 17 November Codex PR #1 review comments."""
+
+    def test_job_condition_rejects_numeric_custom_year(self):
+        from test_job_condition import BASE as JC_SAMPLE
+        from job_platforms.providers.tw104.job_condition import job_condition_request_body
+
+        doc = deepcopy(JC_SAMPLE)
+        jc = doc["jobCondition"]["formData"]["jobCondition"]
+        jc["onBoardDate"] = {"text": "Custom", "value": -1}
+        jc["customOnBoardDate"]["year"] = 2027
+        with self.assertRaises(UnsupportedWrite):
+            job_condition_request_body(doc)
+
+    def test_job_condition_verification_normalizes_cleared_conditional_fields(self):
+        from test_job_condition import BASE as JC_SAMPLE
+        from job_platforms.providers.tw104.writers import section_data
+
+        desired_doc = deepcopy(JC_SAMPLE)
+        jc = desired_doc["jobCondition"]["formData"]["jobCondition"]
+        # Switching salary to non-custom without manually clearing custom salary fields
+        jc["salary"] = {"text": "Negotiable", "value": 1}
+        jc["salaryOfHours"] = 300
+        jc["salaryOfMonth"] = {"unitOfTenThousand": {"value": 8}, "unitOfThousand": {"value": 5}}
+        jc["salariesOfYear"] = {"value": 14}
+        jc["onBoardDate"] = {"text": "After offer", "value": 1}
+        jc["customOnBoardDate"] = {"year": "2027", "month": {"value": 5}, "date": {"value": 1}}
+
+        readback_doc = deepcopy(desired_doc)
+        rb_jc = readback_doc["jobCondition"]["formData"]["jobCondition"]
+        rb_jc["salaryOfHours"] = ""
+        rb_jc["salaryOfMonth"] = {"unitOfTenThousand": "", "unitOfThousand": ""}
+        rb_jc["salariesOfYear"] = ""
+        rb_jc["customOnBoardDate"] = {"year": "", "month": "", "date": ""}
+
+        self.assertEqual(
+            section_data(desired_doc, "jobCondition"),
+            section_data(readback_doc, "jobCondition"),
+        )
+
+    def test_info_verification_normalizes_cleared_conditional_fields(self):
+        from test_info_fields import BASE as INFO_SAMPLE
+        from job_platforms.providers.tw104.writers import section_data
+
+        desired_doc = deepcopy(INFO_SAMPLE)
+        base = desired_doc["info"]["formData"]["info"]
+        base["military"] = {"text": "Exempt", "value": 3}
+        base["honoraryDischargeYear"] = "2020"
+        base["honoraryDischargeMonth"] = {"text": "05", "value": 5}
+        base["personalLink1Url"] = ""
+        base["personalLink1Type"] = {"text": "GitHub", "value": 1}
+
+        readback_doc = deepcopy(desired_doc)
+        rb_base = readback_doc["info"]["formData"]["info"]
+        rb_base["honoraryDischargeYear"] = ""
+        rb_base["honoraryDischargeMonth"] = ""
+        rb_base["personalLink1Type"] = ""
+
+        self.assertEqual(
+            section_data(desired_doc, "info"),
+            section_data(readback_doc, "info"),
+        )
+
+    def test_auth_stops_proxy_fallback_on_explicit_cloudflare_challenge(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from job_platforms.core.errors import AuthenticationRequired
+        from job_platforms.providers.tw104.auth import (
+            AuthConfig, FreshBrowserSession, _PreloginFailure,
+        )
+
+        attempts = []
+
+        class FakePage:
+            def on(self, *args, **kwargs):
+                pass
+            async def goto(self, *args, **kwargs):
+                raise _PreloginFailure("cloudflare_challenge", 403, "challenge")
+
+        class FakeContext:
+            pages = []
+            async def new_page(self):
+                return FakePage()
+            async def close(self):
+                pass
+
+        class FakeChromium:
+            async def launch_persistent_context(self, *args, **kwargs):
+                attempts.append(kwargs.get("proxy", {}).get("server"))
+                return FakeContext()
+
+        class FakePW:
+            chromium = FakeChromium()
+
+        class FakePWManager:
+            async def start(self):
+                return FakePW()
+
+        import sys
+        import types
+
+        fake_pw_mod = types.ModuleType("playwright.async_api")
+        fake_pw_mod.async_playwright = lambda: FakePWManager()
+        fake_pw_pkg = types.ModuleType("playwright")
+        fake_pw_pkg.async_api = fake_pw_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            creds = Path(tmp) / "creds.txt"
+            proxies = Path(tmp) / "proxies.txt"
+            creds.write_text(
+                "A=user@example.invalid\nP=secret\n"
+                "ISSUE_DATE=2020-01-01\nISSUE_LOCATION=Taipei\nISSUE_METHOD=Initial\n",
+                encoding="utf-8",
+            )
+            proxies.write_text(
+                "198.51.100.1:8080:u1:p1\n198.51.100.2:8080:u2:p2\n",
+                encoding="utf-8",
+            )
+            cfg = AuthConfig(str(creds), str(proxies), proxy_priority=(1, 2))
+            session = FreshBrowserSession(cfg)
+            session._pw = FakePW()
+            with self.assertRaises(AuthenticationRequired):
+                asyncio.run(session.open())
+        # Must stop immediately after proxy 1 hits explicit cf-mitigated: challenge.
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(len(session.prelogin_diagnostics), 1)
+        self.assertEqual(session.prelogin_diagnostics[0].cloudflare, "challenge")
+
+    def test_portfolio_verifiers_detect_surviving_metadata_mutations(self):
+        from test_portfolio_records import POPULATED, SECOND, LINK
+        from job_platforms.providers.tw104.portfolio_records import (
+            portfolio_link_fields,
+            verify_portfolio_delete,
+            verify_portfolio_link_create,
+        )
+
+        # Surviving metadata mutation (crawler flipped) must fail delete verification.
+        after_del = deepcopy(POPULATED)
+        after_del["portfolio"]["formData"]["portfolios"] = [{**deepcopy(SECOND), "sort": 1}]
+        after_del["portfolio"]["formData"]["portfolios"][0]["attach"]["crawler"] = True
+        self.assertFalse(verify_portfolio_delete(POPULATED, after_del, position=1))
+
+        # Surviving metadata mutation (status changed) must fail link create verification.
+        fields = portfolio_link_fields(POPULATED, LINK)
+        after_add = deepcopy(POPULATED)
+        after_add["portfolio"]["formData"]["portfolios"][0]["attach"]["status"] = 9
+        after_add["portfolio"]["formData"]["portfolios"].append({
+            "name": LINK["name"],
+            "attach": {
+                "name": LINK["attachName"], "status": 0, "url": LINK["url"],
+                "fileId": "", "thumbnailFileId": "", "src": "", "crawler": False,
+            },
+            "attachType": {"text": "Link", "value": 2},
+            "sort": 3,
+        })
+        self.assertFalse(verify_portfolio_link_create(POPULATED, after_add, fields=fields))
+
+    def test_portfolio_fields_reject_duplicate_proposed_identities(self):
+        from test_portfolio_records import POPULATED, FIRST, LINK
+        from job_platforms.providers.tw104.portfolio_records import (
+            portfolio_file_fields, portfolio_link_fields,
+        )
+
+        with self.assertRaises(UnsupportedWrite):
+            portfolio_file_fields(
+                POPULATED,
+                {"name": FIRST["name"], "attachName": FIRST["attach"]["name"]},
+            )
+        doc_with_link = deepcopy(POPULATED)
+        doc_with_link["portfolio"]["formData"]["portfolios"].append({
+            "name": LINK["name"],
+            "attach": {
+                "name": LINK["attachName"], "status": 0, "url": LINK["url"],
+                "fileId": "", "thumbnailFileId": "", "src": "", "crawler": False,
+            },
+            "attachType": {"text": "Link", "value": 2},
+            "sort": 3,
+        })
+        with self.assertRaises(UnsupportedWrite):
+            portfolio_link_fields(doc_with_link, LINK)
+
+    def test_skill_verification_detects_theme_change(self):
+        from job_platforms.providers.tw104.skill_records import (
+            skill_operation_body, verify_skill_operation,
+        )
+
+        before = {
+            "skill": {
+                "formData": {
+                    "themeChoose": {"selectedTheme": {"value": 1}},
+                    "skills": [{"name": "Python", "desc": "old", "tag": [], "sort": 1}],
+                },
+            },
+        }
+        body = skill_operation_body(before, "update", position=1, changes={"desc": "new"})
+        after = deepcopy(before)
+        after["skill"]["formData"]["skills"][0]["desc"] = "new"
+        self.assertTrue(verify_skill_operation(before, after, "update", body=body, position=1))
+        after["skill"]["formData"]["themeChoose"]["selectedTheme"]["value"] = 2
+        self.assertFalse(verify_skill_operation(before, after, "update", body=body, position=1))
+
+    def test_http_api_sanitizes_validation_errors_on_under18_route(self):
+        from httpx import AsyncClient, ASGITransport
+        from job_platforms.http_api import create_app
+        from job_platforms.providers.tw104.auth import AuthConfig
+
+        token = "x" * 32
+        app = create_app(
+            AuthConfig("u", "p"), api_token=token, allow_experimental_writes=True,
+        )
+        secret_doc = "SENSITIVE_UNDER18_DOC_9999"
+
+        async def run():
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test.invalid",
+            ) as http:
+                return await http.post(
+                    "/v1/tw104/resumes/synthetic/under18",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=[{"birthdayDocument": secret_doc, "idType": 1}],
+                )
+
+        resp = asyncio.run(run())
+        self.assertEqual(resp.status_code, 422)
+        self.assertNotIn(secret_doc, resp.text)
+        self.assertNotIn("input", resp.text)
+
+    def test_http_api_plan_batch_holds_action_lock(self):
+        from httpx import AsyncClient, ASGITransport
+        from job_platforms.http_api import create_app
+        from job_platforms.providers.tw104.auth import AuthConfig
+
+        token = "y" * 32
+        app = create_app(AuthConfig("u", "p"), api_token=token)
+        lock_held_during_plan = []
+
+        class SpyClient:
+            async def plan_batch(self, resume_id, steps, *, expected_timestamp):
+                lock_held_during_plan.append(app.state.action_lock.locked())
+                return {"resume_id": resume_id, "step_count": len(steps), "persisted": False}
+
+        app.state.client = SpyClient()
+
+        async def run():
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test.invalid",
+            ) as http:
+                return await http.post(
+                    "/v1/tw104/resumes/synthetic/batch/plan",
+                    headers={"Authorization": f"Bearer {token}", "If-Match": "100"},
+                    json=[{"type": "theme", "section": "skill", "selected_theme": 2}],
+                )
+
+        resp = asyncio.run(run())
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(lock_held_during_plan, [True])
+
+    def test_portfolio_sort_resolves_descending_native_sort_ids(self):
+        from test_portfolio_records import POPULATED, FIRST, SECOND
+        from job_platforms.providers.tw104.record_sort import verify_sort
+
+        third = deepcopy(SECOND)
+        third["name"] = "Synthetic Attachment 3"
+        third["attach"]["name"] = "third-synthetic.pdf"
+        third["sort"] = 3
+
+        # Descending GET order: [C(3), B(2), A(1)]
+        before = deepcopy(POPULATED)
+        before["portfolio"]["formData"]["portfolios"] = [
+            deepcopy(third), deepcopy(SECOND), deepcopy(FIRST),
+        ]
+        # Moving native sort 1 (A) -> 3 yields ascending [B(1), C(2), A(3)],
+        # returned in descending GET order as [A(3), C(2), B(1)].
+        after = deepcopy(POPULATED)
+        after["portfolio"]["formData"]["portfolios"] = [
+            {**deepcopy(FIRST), "sort": 3},
+            {**deepcopy(third), "sort": 2},
+            {**deepcopy(SECOND), "sort": 1},
+        ]
+        self.assertTrue(verify_sort(before, after, "portfolio", 1, 3))
+
+    def test_experience_verification_detects_untouched_native_logo_mutation(self):
+        from test_experience_records import BASE as EXP_SAMPLE
+        from job_platforms.providers.tw104.experience_records import (
+            experience_operation_body, verify_experience_operation,
+        )
+
+        before = deepcopy(EXP_SAMPLE)
+        rows = before["experience"]["formData"]["experiences"]
+        second = deepcopy(rows[0])
+        second["companyName"] = "Untouched Co"
+        second["logo"] = "https://cdn.example.invalid/logo-original.png"
+        second["sort"] = 2
+        rows.append(second)
+
+        body = experience_operation_body(
+            before, "update", position=1, changes={"jobName": "Staff Engineer"},
+        )
+        after = deepcopy(before)
+        after["experience"]["formData"]["experiences"][0]["jobName"] = "Staff Engineer"
+        self.assertTrue(
+            verify_experience_operation(before, after, "update", body=body, position=1)
+        )
+        after["experience"]["formData"]["experiences"][1]["logo"] = "https://cdn.example.invalid/mutated.png"
+        self.assertFalse(
+            verify_experience_operation(before, after, "update", body=body, position=1)
+        )
+
+    def test_education_verification_detects_untouched_native_field_mutation(self):
+        from test_education_records import BASE as EDU_SAMPLE
+        from job_platforms.providers.tw104.education_records import (
+            education_operation_body, verify_education_operation,
+        )
+
+        before = deepcopy(EDU_SAMPLE)
+        rows = before["education"]["formData"]["educations"]
+        second = deepcopy(rows[0])
+        second["name"] = "Untouched University"
+        second["highest"] = {"text": "Bachelors", "value": 7}
+        second["sort"] = 2
+        rows.append(second)
+
+        body = education_operation_body(
+            before, "update", position=1, changes={"name": "Updated University"},
+        )
+        after = deepcopy(before)
+        after["education"]["formData"]["educations"][0]["name"] = "Updated University"
+        self.assertTrue(
+            verify_education_operation(before, after, "update", body=body, position=1)
+        )
+        # Mutating display label on untouched sibling must fail native comparison.
+        after["education"]["formData"]["educations"][1]["highest"]["text"] = "Drifted Label"
+        self.assertFalse(
+            verify_education_operation(before, after, "update", body=body, position=1)
+        )
+
+    def test_portfolio_theme_change_normalizes_rotating_file_tokens(self):
+        from test_portfolio_records import POPULATED
+        from job_platforms.providers.tw104.layout_theme import verify_theme_write
+
+        before = deepcopy(POPULATED)
+        after = deepcopy(POPULATED)
+        after["portfolio"]["formData"]["themeChoose"]["selectedTheme"] = {
+            "text": "Grid", "value": 2, "name": "PortfolioThemeGrid",
+        }
+        # Rotate FILE-only signed tokens on the portfolio item.
+        for key in ("fileId", "thumbnailFileId", "src", "url"):
+            after["portfolio"]["formData"]["portfolios"][0]["attach"][key] = f"rotated-{key}"
+        self.assertTrue(verify_theme_write(before, after, "portfolio", 2))
+
+        # Mutating a LINK URL must still fail.
+        after["portfolio"]["formData"]["portfolios"][0]["attachType"]["value"] = 2
+        before["portfolio"]["formData"]["portfolios"][0]["attachType"]["value"] = 2
+        self.assertFalse(verify_theme_write(before, after, "portfolio", 2))
+
+    def test_browser_transport_classifies_write_evaluate_exception_as_verification_error(self):
+        from job_platforms.providers.tw104.transport import BrowserTransport
+
+        class FailingPage:
+            url = "https://pda.104.com.tw/profile/edit"
+            async def evaluate(self, *args, **kwargs):
+                raise RuntimeError("Target closed https://secret.example/?token=leak")
+
+        transport = BrowserTransport(FailingPage())
+        transport._profile_version = "ver-1"
+        with self.assertRaises(VerificationError) as ctx:
+            asyncio.run(transport.put_json("/profile/ajax/resumeByBlock/bio", {"x": 1}))
+        self.assertNotIn("leak", str(ctx.exception))
+
+    def test_save_edit_classifies_first_section_readback_failure_as_verification_error(self):
+        from job_platforms.core.errors import UpstreamError
+        from job_platforms.core.patch import EditPlan, JsonPatchOperation
+        from job_platforms.providers.tw104.client import Resume104Client
+
+        class ReadbackFailsTransport:
+            async def put_json(self, path, data, *, params=None):
+                return {"success": True}
+
+        class Client(Resume104Client):
+            def __init__(self):
+                super().__init__(transport=ReadbackFailsTransport())
+                self.reads = 0
+            async def get_resume(self, version):
+                self.reads += 1
+                if self.reads > 1:
+                    raise UpstreamError("/profile/ajax/resumeByBlock", 502)
+                return {
+                    "resume": {"vno": version},
+                    "resumeTimestamp": 100,
+                    "bio": {"formData": {"bio": {"chi": "old", "eng": "old"}}},
+                }
+
+        plan = EditPlan("synthetic", 100, [
+            JsonPatchOperation("replace", "/bio/formData/bio/chi", "new"),
+        ])
+        with self.assertRaises(VerificationError):
+            asyncio.run(Client().save_edit(plan))
+
+    def test_batch_rejects_external_target_section_change_before_adopting_baseline(self):
+        from test_skill_records import Client as SkillClient
+
+        client = SkillClient()
+        real_get = client.get_resume
+        reads = 0
+
+        async def hijack_target_on_post_check(version):
+            nonlocal reads
+            reads += 1
+            doc = await real_get(version)
+            # 1=batch initial GET, 2=mutate_skill before, 3=mutate_skill verify GET,
+            # 4=batch post-step GET -> external editor mutates the target skill!
+            if reads == 4:
+                doc["skill"]["formData"]["skills"][0]["desc"] = "external hijack"
+                doc["resumeTimestamp"] += 1
+            return doc
+
+        client.get_resume = hijack_target_on_post_check
+        with self.assertRaises(PartialWriteError) as ctx:
+            asyncio.run(client.apply_batch(
+                "synthetic",
+                [
+                    {"type": "record", "section": "skill", "action": "update", "position": 1, "changes": {"desc": "step1"}},
+                    {"type": "record", "section": "skill", "action": "update", "position": 1, "changes": {"desc": "step2"}},
+                ],
+                expected_timestamp=123,
+            ))
+        self.assertEqual(ctx.exception.verified_sections, ["1:skill.update"])
+        self.assertEqual(ctx.exception.failed_section, "1:skill.update:post-check")
+
+    def test_cli_exposes_sanitized_partial_write_progress(self):
+        import io
+        import json
+        from unittest.mock import patch
+        from job_platforms import cli
+
+        async def _raise_partial(_args):
+            raise PartialWriteError(["bio"], "certificate")
+
+        buf = io.StringIO()
+        with patch.object(cli, "_parser") as mock_parser, \
+             patch.object(cli, "_run", side_effect=_raise_partial), \
+             patch("sys.stderr", buf):
+            mock_parser.return_value.parse_args.return_value = object()
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main()
+        self.assertEqual(ctx.exception.code, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["error"], "PartialWriteError")
+        self.assertEqual(payload["verified_sections"], ["bio"])
+        self.assertEqual(payload["failed_section"], "certificate")
+        self.assertIn("inspect before retrying", payload["message"].lower())
 
 
 if __name__ == "__main__":

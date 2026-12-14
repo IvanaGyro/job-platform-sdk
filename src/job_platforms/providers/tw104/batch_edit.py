@@ -142,6 +142,8 @@ async def apply_native_batch(client, resume_id: str | int, steps: list[dict], *,
                            for section in PRESERVE_BLOCKS):
                     raise ConflictError("104 resume changed between batch steps")
                 previous = fresh
+            if hasattr(client, "_consume_verified_snapshot"):
+                client._consume_verified_snapshot(version)
             stamp = client._edit_timestamp(previous)
             if step["type"] == "record":
                 section = step["section"]
@@ -176,11 +178,17 @@ async def apply_native_batch(client, resume_id: str | int, steps: list[dict], *,
             # Record confirmed persistence before the follow-up snapshot check so
             # a post-step read failure still surfaces PartialWriteError accurately.
             completed.append(label)
+            verified_after = (
+                client._consume_verified_snapshot(version)
+                if hasattr(client, "_consume_verified_snapshot")
+                else None
+            )
             after = await client.get_resume(version)
             client._edit_timestamp(after)
             # The SDK writer performed its own read-back, but an external
-            # editor could change another section before this batch captures
-            # its next baseline. Do not silently adopt such collateral edits.
+            # editor could change another section (or even the just-written
+            # target section) before this batch captures its next baseline.
+            # Do not silently adopt any intervening external edits.
             if step["type"] == "patch":
                 touched = tuple(changed_sections(checked_write_paths([
                     JsonPatchOperation.from_dict(op) for op in step["operations"]
@@ -189,6 +197,18 @@ async def apply_native_batch(client, resume_id: str | int, steps: list[dict], *,
                 touched = step["section"]
             if not verify_untouched_blocks(previous, after, changed=touched):
                 raise VerificationError("104 batch post-step snapshot changed unexpectedly")
+            if verified_after is not None:
+                if (
+                    str(client._edit_timestamp(after))
+                    != str(client._edit_timestamp(verified_after))
+                    or not all(
+                        stable_block_equal(verified_after, after, block)
+                        for block in PRESERVE_BLOCKS
+                    )
+                ):
+                    raise VerificationError(
+                        "104 batch target section changed after step verification"
+                    )
             previous = after
         except Exception:
             if completed:

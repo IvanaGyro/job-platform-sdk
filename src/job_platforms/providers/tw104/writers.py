@@ -10,10 +10,16 @@ from copy import deepcopy
 from typing import Any
 
 from job_platforms.core.errors import UnsupportedWrite
-from .info_fields import INFO_PATHS, native_info_data, info_request_body
+from .info_fields import (
+    INFO_PATHS,
+    native_info_data,
+    info_verification_data,
+    info_request_body,
+)
 from .job_condition import (
     EDITABLE_PATHS as JOB_CONDITION_PATHS,
     native_job_condition,
+    job_condition_verification_data,
     job_condition_request_body,
 )
 
@@ -143,7 +149,7 @@ def experience_seniority_data(document: dict[str, Any]) -> dict[str, Any]:
 
 def section_data(document: dict[str, Any], section: str) -> dict[str, Any]:
     if section == "info":
-        return native_info_data(document)
+        return info_verification_data(document)
     if section == "bio":
         return bio_data(document)
     if section == "certificate":
@@ -151,7 +157,7 @@ def section_data(document: dict[str, Any], section: str) -> dict[str, Any]:
     if section == "sidebar":
         return sidebar_data(document)
     if section == "jobCondition":
-        return native_job_condition(document)
+        return job_condition_verification_data(document)
     if section == "experience":
         return experience_seniority_data(document)
     raise UnsupportedWrite("No verified serializer for this 104 section")

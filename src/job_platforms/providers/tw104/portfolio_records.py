@@ -112,6 +112,26 @@ def portfolio_stable_identity(row: dict) -> tuple[str, str, int, str | None]:
     )
 
 
+VOLATILE_FILE_ATTACH_FIELDS = frozenset((
+    "fileId", "thumbnailFileId", "src", "url",
+))
+
+
+def portfolio_comparable_record(row: dict) -> dict:
+    """Native portfolio record for surviving-item checks.
+
+    Excludes only sort renumbering and the 4 FILE-only rotating access fields;
+    all LINK fields and all other metadata (crawler, status, attachType, etc.)
+    remain strict.
+    """
+    item = portfolio_record(row)
+    item.pop("sort", None)
+    if str(item["attachType"]["value"]) == "1":
+        for field in VOLATILE_FILE_ATTACH_FIELDS:
+            item["attach"].pop(field, None)
+    return item
+
+
 def portfolio_stable_identities(doc: dict) -> list[tuple]:
     """Ordered identities; reject ambiguous duplicate file names."""
     identities = [portfolio_stable_identity(x) for x in portfolio_records(doc)]
@@ -151,10 +171,11 @@ def verify_portfolio_delete(
     except (UnsupportedWrite, ValueError):
         return False
     chosen = next((i for i, row in enumerate(old) if row["sort"] == position), None)
-    return (
-        chosen is not None
-        and resulting == [x for i, x in enumerate(identities) if i != chosen]
-    )
+    if chosen is None or resulting != [x for i, x in enumerate(identities) if i != chosen]:
+        return False
+    return [portfolio_comparable_record(r) for r in new] == [
+        portfolio_comparable_record(r) for i, r in enumerate(old) if i != chosen
+    ]
 
 
 def _new_portfolio_theme(doc: dict, options: dict | None) -> int:
@@ -183,7 +204,7 @@ def portfolio_file_fields(
     Preview generation is separate and not yet verified on the real site.
     """
     rows = portfolio_records(doc)
-    portfolio_stable_identities(doc)
+    existing = portfolio_stable_identities(doc)
     if len(rows) >= 6:
         raise UnsupportedWrite("104 PORTFOLIO maximum file count reached")
     if not isinstance(changes, dict) or set(changes) != {"name", "attachName"}:
@@ -192,6 +213,8 @@ def portfolio_file_fields(
         value = changes[field]
         if not isinstance(value, str) or not value.strip() or len(value) > 120:
             raise UnsupportedWrite("104 PORTFOLIO invalid file display name")
+    if (changes["name"], changes["attachName"], 1, None) in existing:
+        raise UnsupportedWrite("104 PORTFOLIO duplicate attachment identity")
     theme = _new_portfolio_theme(doc, options)
     return {
         "blockValueList[portfolio][themeChoose][selectedTheme]": str(theme),
@@ -225,15 +248,18 @@ def verify_portfolio_file_create(
     )
     if expected in previous or updated.count(expected) != 1:
         return False
-    uploaded = next(x for x in current if portfolio_stable_identity(x) == expected)
+    inserted_idx = next(i for i, x in enumerate(current) if portfolio_stable_identity(x) == expected)
+    uploaded = current[inserted_idx]
     # File upload may still be pending async thumbnail generation, but
     # 104 must acknowledge an addressable file before persistence is
     # considered confirmed; an empty placeholder is not success.
     attach = uploaded["attach"]
     if not (attach["fileId"] or attach["url"]):
         return False
-    updated.remove(expected)
-    return updated == previous
+    return [
+        portfolio_comparable_record(r)
+        for i, r in enumerate(current) if i != inserted_idx
+    ] == [portfolio_comparable_record(r) for r in original]
 
 
 def portfolio_link_fields(
@@ -247,7 +273,7 @@ def portfolio_link_fields(
     from urllib.parse import urlsplit
 
     records = portfolio_records(doc)
-    portfolio_stable_identities(doc)
+    existing = portfolio_stable_identities(doc)
     if len(records) >= 6:
         raise UnsupportedWrite("104 PORTFOLIO has reached its maximum entry count")
     if not isinstance(changes, dict) or set(changes) != {
@@ -265,6 +291,8 @@ def portfolio_link_fields(
     parsed = urlsplit(link)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise UnsupportedWrite("104 PORTFOLIO URL must be http(s)")
+    if (name, attach_name, 2, link) in existing:
+        raise UnsupportedWrite("104 PORTFOLIO duplicate link identity")
     theme = _new_portfolio_theme(doc, options)
     # 401c: FILE=1, LINK=2. 44aa.CREATE uses FormData, NOT JSON.
     # No Content-Type is set manually; the browser chooses its boundary.
@@ -301,5 +329,8 @@ def verify_portfolio_link_create(
     if requested in original or current.count(requested) != 1:
         # Avoid claiming an inserted duplicate was individually identified.
         return False
-    current.remove(requested)
-    return current == original
+    inserted_idx = next(i for i, x in enumerate(new) if portfolio_stable_identity(x) == requested)
+    return [
+        portfolio_comparable_record(r)
+        for i, r in enumerate(new) if i != inserted_idx
+    ] == [portfolio_comparable_record(r) for r in old]

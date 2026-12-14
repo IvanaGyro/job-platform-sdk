@@ -9,6 +9,7 @@ import json
 import sys
 from pathlib import Path
 
+from job_platforms.core.errors import PartialWriteError
 from job_platforms.providers.tw104 import AuthConfig, FreshBrowserSession, Resume104Client
 from job_platforms.providers.tw104.custom_themes import custom_theme_capabilities
 from job_platforms.providers.tw104.writers import (
@@ -558,6 +559,20 @@ def main() -> None:
     args = _parser().parse_args()
     try:
         asyncio.run(_run(args))
+    except PartialWriteError as exc:
+        print(
+            json.dumps(
+                {
+                    "error": type(exc).__name__,
+                    "verified_sections": exc.verified_sections,
+                    "failed_section": exc.failed_section,
+                    "message": str(exc),
+                },
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
     except Exception as exc:
         # Never print exception messages from a browser page: they may contain
         # OAuth query parameters, MFA redirect URLs or user data.

@@ -126,6 +126,13 @@ def verify_skill_operation(
     """No other skill record may change (ignoring expected renumbering)."""
     original = skill_list(before)
     current = skill_list(after)
+    old_form = before["skill"]["formData"]
+    new_form = after["skill"]["formData"]
+    if (
+        old_form and new_form
+        and old_form.get("themeChoose") != new_form.get("themeChoose")
+    ):
+        return False
     if action == "create":
         if len(current) != len(original) + 1:
             return False

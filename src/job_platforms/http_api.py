@@ -16,6 +16,7 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from job_platforms.http_idempotency import (
@@ -127,6 +128,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
     )
+    app.state.action_lock = asyncio.Lock()
 
     @app.exception_handler(DuplicateReservationError)
     async def duplicate_reservation(_request: Request, _exc: DuplicateReservationError):
@@ -136,6 +138,22 @@ def create_app(
             status_code=409,
             content={"detail": "Operation already reserved; inspect before retrying"},
         )
+
+    @app.exception_handler(RequestValidationError)
+    async def sanitized_validation_error(
+        _request: Request, exc: RequestValidationError,
+    ):
+        # Never echo raw request body values (e.g. UNDER18 identity fields)
+        # back in framework 422 validation responses.
+        sanitized = [
+            {
+                "loc": err.get("loc"),
+                "msg": err.get("msg"),
+                "type": err.get("type"),
+            }
+            for err in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": sanitized})
 
     async def authorize(authorization: str | None = Header(default=None)):
         expected = "Bearer " + token
@@ -588,9 +606,10 @@ def create_app(
         except (UnsupportedWrite, ValueError, KeyError, TypeError):
             raise HTTPException(422, "Unsupported 104 batch plan") from None
         try:
-            return await request.app.state.client.plan_batch(
-                resume_id, steps, expected_timestamp=if_match.strip('"'),
-            )
+            async with request.app.state.action_lock:
+                return await request.app.state.client.plan_batch(
+                    resume_id, steps, expected_timestamp=if_match.strip('"'),
+                )
         except UnsupportedWrite:
             raise HTTPException(422, "104 first batch step is not eligible") from None
         except ConflictError:

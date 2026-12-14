@@ -19,7 +19,11 @@ from job_platforms.core.errors import UnsupportedWrite
 from .education_records import education_list
 from .language_records import KINDS, language_lists
 from .project_records import project_records
-from .portfolio_records import portfolio_records, portfolio_stable_identities
+from .portfolio_records import (
+    portfolio_comparable_record,
+    portfolio_records,
+    portfolio_stable_identities,
+)
 from .skill_records import skill_list
 from .referrer_records import referrer_records
 
@@ -111,8 +115,14 @@ def verify_sort(
         return False
     if section == "portfolio":
         try:
-            expected = portfolio_stable_identities(before)
-            actual = portfolio_stable_identities(after)
+            portfolio_stable_identities(before)
+            portfolio_stable_identities(after)
+            # Normalize both snapshots to ascending native sort IDs (1..N) so
+            # descending GET payloads resolve from_position/to_position accurately.
+            old_ordered = sorted(old, key=lambda r: r["sort"])
+            new_ordered = sorted(new, key=lambda r: r["sort"])
+            expected = [portfolio_comparable_record(r) for r in old_ordered]
+            actual = [portfolio_comparable_record(r) for r in new_ordered]
         except (UnsupportedWrite, ValueError):
             return False
     else:
@@ -121,8 +131,8 @@ def verify_sort(
     if section == "portfolio":
         # A real 104 GET after 1->3 in a 3-item portfolio displayed
         # [B,C,A], not [C,B,A]. This is an insertion move.
-        moved=expected.pop(from_position-1)
-        expected.insert(to_position-1,moved)
+        moved = expected.pop(from_position - 1)
+        expected.insert(to_position - 1, moved)
     else:
         expected[from_position - 1], expected[to_position - 1] = (
             expected[to_position - 1], expected[from_position - 1]

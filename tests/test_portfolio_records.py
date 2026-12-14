@@ -358,13 +358,14 @@ class PortfolioTests(unittest.IsolatedAsyncioTestCase):
         item=after["portfolio"]["formData"]["portfolios"][0]["attach"]
         for volatile in ("fileId","thumbnailFileId","url","src"):
             item[volatile]="https://signed.example.invalid/rotating-access-token"
-        item["status"]=1
         self.assertTrue(verify_portfolio_delete(old,after,position=1))
         self.assertEqual(
             portfolio_stable_identity(SECOND),
             portfolio_stable_identity(after["portfolio"]["formData"]["portfolios"][0]),
         )
         self.assertEqual(len(portfolio_stable_identities(old)),2)
+        item["status"]=1
+        self.assertFalse(verify_portfolio_delete(old,after,position=1))
 
     def test_link_create_allows_preexisting_file_token_rotation_only(self):
         old=deepcopy(POPULATED)

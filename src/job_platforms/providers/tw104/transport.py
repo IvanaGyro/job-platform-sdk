@@ -143,8 +143,9 @@ class BrowserTransport:
                     "104-profile-ver was not observed on a prior GET response; "
                     "write request not submitted"
                 )
-            response = await self.page.evaluate(
-                """async arg => {
+            try:
+                response = await self.page.evaluate(
+                    """async arg => {
                     const url = new URL(arg.path, location.origin);
                     if (url.origin !== 'https://pda.104.com.tw') {
                         throw Error('Cross-origin request prohibited');
@@ -199,17 +200,24 @@ class BrowserTransport:
                             empty_body: text === '',
                             profile_version:r.headers.get('104-profile-ver')};
                 }""",
-                {"path": path, "method": method,
-                 "json": json_data, "form": form_data,
-                 "multipart": multipart_fields,
-                 "file": ({
-                     "field_name": multipart_upload.field_name,
-                     "filename": multipart_upload.filename,
-                     "content_type": multipart_upload.content_type,
-                     "base64": base64.b64encode(multipart_upload.content).decode("ascii"),
-                 } if multipart_upload is not None else None),
-                 "profile_version": self._profile_version},
-            )
+                    {"path": path, "method": method,
+                     "json": json_data, "form": form_data,
+                     "multipart": multipart_fields,
+                     "file": ({
+                         "field_name": multipart_upload.field_name,
+                         "filename": multipart_upload.filename,
+                         "content_type": multipart_upload.content_type,
+                         "base64": base64.b64encode(multipart_upload.content).decode("ascii"),
+                     } if multipart_upload is not None else None),
+                     "profile_version": self._profile_version},
+                )
+            except Exception:
+                if method != "GET":
+                    raise VerificationError(
+                        "104 browser write failed or timed out during submission; "
+                        "outcome uncertain, inspect before retrying"
+                    ) from None
+                raise
             if response.get("profile_version"):
                 self._profile_version = response["profile_version"]
         status = response["status"]

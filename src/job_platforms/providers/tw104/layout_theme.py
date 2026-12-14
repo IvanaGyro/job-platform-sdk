@@ -115,10 +115,17 @@ def verify_theme_write(before: dict, after: dict, section: str, selected_theme: 
     old = deepcopy(before[section])
     new = deepcopy(after[section])
     # The site's readable title/name for the selected theme changes as well.
-    for block in (old, new):
-        del block["formData"]["themeChoose"]["selectedTheme"]
-    if old != new:
-        return False
+    if section == "portfolio":
+        old["formData"]["themeChoose"]["selectedTheme"] = deepcopy(
+            new["formData"]["themeChoose"]["selectedTheme"]
+        )
+        if not _same_portfolio_ignoring_file_access_tokens(old, new):
+            return False
+    else:
+        for block in (old, new):
+            del block["formData"]["themeChoose"]["selectedTheme"]
+        if old != new:
+            return False
     # Keep unrelated editable blocks equal. A real no-op double GET showed
     # FILE-only opaque access token and signed URL rotation in PORTFOLIO.
     # Treat only that narrow case as equivalent; never ignore LINK URLs or

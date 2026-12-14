@@ -445,6 +445,14 @@ class FreshBrowserSession:
                 if browser is not None:
                     await browser.close()
                 profile.cleanup()
+                if cf == "challenge":
+                    safe_details = "; ".join(
+                        item.summary() for item in self.prelogin_diagnostics
+                    )
+                    raise AuthenticationRequired(
+                        "Could not establish a fresh 104 login session"
+                        + (f": {safe_details}" if safe_details else "")
+                    )
                 continue
             self._context = browser
             self._profile = profile

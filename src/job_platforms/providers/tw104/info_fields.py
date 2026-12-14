@@ -86,6 +86,25 @@ def native_info_data(doc: dict) -> dict:
     })
 
 
+def info_verification_data(doc: dict) -> dict:
+    """Normalize conditional INFO fields cleared by info_request_body()."""
+    form = native_info_data(doc)
+    base = form["info"]
+    if "military" in base:
+        military = _selected(base["military"], "military", optional=True)
+        if str(military) not in {"1", "2"}:
+            if "honoraryDischargeYear" in base:
+                base["honoraryDischargeYear"] = ""
+            if "honoraryDischargeMonth" in base:
+                base["honoraryDischargeMonth"] = ""
+    for i in (1, 2, 3):
+        url_key = f"personalLink{i}Url"
+        type_key = f"personalLink{i}Type"
+        if url_key in base and not base[url_key] and type_key in base:
+            base[type_key] = ""
+    return form
+
+
 def info_request_body(doc: dict) -> dict:
     """Mirror c40f.postData with explicit omission of undefined optional keys."""
     form = native_info_data(doc)

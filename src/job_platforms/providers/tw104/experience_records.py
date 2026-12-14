@@ -224,6 +224,10 @@ def _comparable(row: dict) -> dict:
     return value
 
 
+def _native_without_sort(row: dict) -> dict:
+    return {key: deepcopy(val) for key, val in row.items() if key != "sort"}
+
+
 def verify_experience_operation(
     before: dict, after: dict, action: str, *,
     body: dict, position: int | None,
@@ -231,8 +235,9 @@ def verify_experience_operation(
     """Verify exactly one record changed despite 104's descending GET order.
 
     Non-record metadata must be unchanged. Create has a new positive sort
-    number, while delete may renumber rows. For delete compare a multiset
-    of record payloads without their position numbers.
+    number, while delete may renumber rows. Untouched siblings are compared
+    as full native dicts (excluding only sort) so native fields like logo
+    cannot drift silently.
     """
     from collections import Counter
     import json
@@ -247,37 +252,36 @@ def verify_experience_operation(
     ):
         return False
 
-    def by_sort(rows: list[dict]) -> dict[int, dict]:
-        return {row["sort"]: _comparable(row) for row in rows}
+    old_by_sort = {row["sort"]: row for row in old}
+    new_by_sort = {row["sort"]: row for row in new}
+    old_native = {k: _native_without_sort(v) for k, v in old_by_sort.items()}
+    new_native = {k: _native_without_sort(v) for k, v in new_by_sort.items()}
 
     def bag(rows: list[dict]) -> Counter[str]:
         return Counter(json.dumps(
-            _comparable(row), ensure_ascii=False, sort_keys=True
+            _native_without_sort(row), ensure_ascii=False, sort_keys=True
         ) for row in rows)
 
-    old_rows, new_rows = by_sort(old), by_sort(new)
     if action == "create":
-        if len(new) != len(old) + 1 or not set(old_rows) < set(new_rows):
+        if len(new) != len(old) + 1 or not set(old_native) < set(new_native):
             return False
-        if any(old_rows[k] != new_rows.get(k) for k in old_rows):
+        if any(old_native[k] != new_native.get(k) for k in old_native):
             return False
-        added_keys = set(new_rows) - set(old_rows)
+        added_keys = set(new_native) - set(old_native)
         if len(added_keys) != 1:
             return False
         expected = body["blockValueList"]["experience"]["experiences"][0]
-        return new_rows[added_keys.pop()] == expected
+        return _comparable(new_by_sort[added_keys.pop()]) == expected
     if action == "update":
-        if len(new) != len(old) or set(old_rows) != set(new_rows):
+        if len(new) != len(old) or set(old_native) != set(new_native):
             return False
-        if any(old_rows[k] != new_rows[k] for k in old_rows if k != position):
+        if any(old_native[k] != new_native[k] for k in old_native if k != position):
             return False
         expected = body["blockValueList"]["experience"]["experiences"][0]
-        return experience_wire_record(
-            next(row for row in new if row["sort"] == position)
-        ) == expected
+        return experience_wire_record(new_by_sort[position]) == expected
     if action == "delete":
-        if len(new) != len(old) - 1 or position not in old_rows:
+        if len(new) != len(old) - 1 or position not in old_by_sort:
             return False
-        removed = next(row for row in old if row["sort"] == position)
+        removed = old_by_sort[position]
         return bag(new) == bag([row for row in old if row is not removed])
     return False

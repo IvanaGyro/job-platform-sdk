@@ -8,6 +8,7 @@ remain experimental or read-only, as documented by section.
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import re
 from typing import Any
 
@@ -104,6 +105,20 @@ class Resume104Client:
         self.page = page
         self.transport = transport if transport is not None else BrowserTransport(page)
         self._write_lock = asyncio.Lock()
+        self._verified_snapshots: dict[str, dict] = {}
+
+    def _record_verified_snapshot(self, version: str, snapshot: dict) -> None:
+        snapshots = getattr(self, "_verified_snapshots", None)
+        if snapshots is None:
+            snapshots = {}
+            self._verified_snapshots = snapshots
+        snapshots[str(version)] = deepcopy(snapshot)
+
+    def _consume_verified_snapshot(self, version: str) -> dict | None:
+        snapshots = getattr(self, "_verified_snapshots", None)
+        if not snapshots:
+            return None
+        return snapshots.pop(str(version), None)
 
     @staticmethod
     def _version(value: str | int) -> str:
@@ -342,7 +357,13 @@ class Resume104Client:
                         bodies[name], params={"vno": plan.resume_id}
                     )
                     for attempt in range(4):
-                        after = await self.get_resume(plan.resume_id)
+                        try:
+                            after = await self.get_resume(plan.resume_id)
+                        except Exception:
+                            raise VerificationError(
+                                "104 section write was submitted; read-back "
+                                "unavailable. Inspect before retrying."
+                            ) from None
                         latest = after
                         if verify_patch_transition(
                             pre_put, after, name, desired[name],
@@ -360,6 +381,8 @@ class Resume104Client:
                     if verified_sections:
                         raise PartialWriteError(verified_sections, name) from None
                     raise
+            if verified_sections:
+                self._record_verified_snapshot(plan.resume_id, latest)
             return {
                 "resume_id": plan.resume_id,
                 "persisted": bool(verified_sections),
@@ -412,6 +435,7 @@ class Resume104Client:
                     if verify_skill_operation(
                         before, after, action, body=body, position=position
                     ) and verify_untouched_blocks(before, after, changed="skill"):
+                        self._record_verified_snapshot(version, after)
                         return {
                             "resume_id": version,
                             "action": action,
@@ -473,6 +497,7 @@ class Resume104Client:
                     if verify_education_operation(
                         before, after, action, body=body, position=position
                     ) and verify_untouched_blocks(before, after, changed="education"):
+                        self._record_verified_snapshot(version, after)
                         return {
                             "resume_id": version,
                             "action": action,
@@ -533,6 +558,7 @@ class Resume104Client:
                     if verify_experience_operation(
                         before, after, action, body=body, position=position
                     ) and verify_untouched_blocks(before, after, changed="experience"):
+                        self._record_verified_snapshot(version, after)
                         return {
                             "resume_id": version,
                             "action": action,
@@ -802,6 +828,7 @@ class Resume104Client:
                     if verify_referrer_operation(
                         before, after, action, body=body, position=position
                     ) and verify_untouched_blocks(before, after, changed="referrer"):
+                        self._record_verified_snapshot(version, after)
                         return {
                             "resume_id": version,
                             "action": action,
@@ -934,6 +961,7 @@ class Resume104Client:
                             before, after, changed=("project", "sidebar"),
                         )
                     ):
+                        self._record_verified_snapshot(version, after)
                         media_replaced = is_project_same_type_media_replacement(
                             before, action, body=body, position=position,
                         )
@@ -1442,6 +1470,7 @@ class Resume104Client:
                     if verify_language_operation(
                         before, after, kind, action, body=body, position=position
                     ) and verify_untouched_blocks(before, after, changed="language"):
+                        self._record_verified_snapshot(version, after)
                         return {
                             "resume_id": version,
                             "action": action,
@@ -1487,7 +1516,7 @@ class Resume104Client:
             latest = await self.get_resume(version)
             if (
                 not revision_matches(latest, expected_timestamp)
-                or latest.get(section) != before.get(section)
+                or not stable_block_equal(before, latest, section)
             ):
                 raise ConflictError("104 resume changed while validating theme")
             await self.transport.put_json(
@@ -1500,6 +1529,7 @@ class Resume104Client:
                     if verify_theme_write(before, after, section, selected_theme) and verify_untouched_blocks(
                         before, after, changed=section,
                     ):
+                        self._record_verified_snapshot(version, after)
                         return {
                             "resume_id": version, "section": section,
                             "selected_theme": selected_theme,
@@ -1544,6 +1574,7 @@ class Resume104Client:
                         before, after, section, from_position, to_position,
                         kind=kind,
                     ) and verify_untouched_blocks(before, after, changed=section):
+                        self._record_verified_snapshot(version, after)
                         return {
                             "resume_id": version, "section": section,
                             "from": from_position, "to": to_position,

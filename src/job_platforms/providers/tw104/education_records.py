@@ -191,6 +191,10 @@ def _without_sort(value: dict) -> dict:
     return data
 
 
+def _native_without_sort(value: dict) -> dict:
+    return {k: deepcopy(v) for k, v in value.items() if k != "sort"}
+
+
 def verify_education_operation(before: dict, after: dict, action: str, *,
                                body: dict, position: int | None) -> bool:
     old=education_list(before)
@@ -205,13 +209,13 @@ def verify_education_operation(before: dict, after: dict, action: str, *,
     ):
         return False
     if action == "create":
-        if len(new)!=len(old)+1 or [_without_sort(x) for x in new[:-1]] != [_without_sort(x) for x in old]:
+        if len(new)!=len(old)+1 or [_native_without_sort(x) for x in new[:-1]] != [_native_without_sort(x) for x in old]:
             return False
         expected=body["blockValueList"]["education"]["educations"][0]
         return _without_sort(new[-1]) == expected
     if action == "update":
         if len(new)!=len(old) or any(
-            _without_sort(new[i])!=_without_sort(old[i])
+            _native_without_sort(new[i])!=_native_without_sort(old[i])
             for i in range(len(old)) if i!=position-1
         ):
             return False
@@ -221,5 +225,5 @@ def verify_education_operation(before: dict, after: dict, action: str, *,
         if len(new)!=len(old)-1:
             return False
         expected=old[:position-1]+old[position:]
-        return [_without_sort(x) for x in new] == [_without_sort(x) for x in expected]
+        return [_native_without_sort(x) for x in new] == [_native_without_sort(x) for x in expected]
     return False

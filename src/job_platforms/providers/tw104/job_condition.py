@@ -90,6 +90,16 @@ def _optional_value(item: Any, location: str) -> Any:
     return _value(item, location)
 
 
+def _optional_year(item: Any, location: str) -> str:
+    if item is None or item == "":
+        return ""
+    if isinstance(item, str):
+        return item
+    raise UnsupportedWrite(
+        f"104 JOB_CONDITION {location} must be a string or null"
+    )
+
+
 def native_job_condition(document: dict[str, Any]) -> dict[str, Any]:
     try:
         data = document["jobCondition"]["formData"]
@@ -107,6 +117,23 @@ def native_job_condition(document: dict[str, Any]) -> dict[str, Any]:
         )
     _value(theme.get("selectedTheme"), "selectedTheme")
     return deepcopy({"jobCondition": native, "themeChoose": theme})
+
+
+def job_condition_verification_data(document: dict[str, Any]) -> dict[str, Any]:
+    """Normalize conditional JOB_CONDITION fields cleared by job_condition_request_body()."""
+    data = native_job_condition(document)
+    value = data["jobCondition"]
+    on_board = str(_value(value["onBoardDate"], "onBoardDate"))
+    if on_board == "1":
+        value["customOnBoardDate"] = {"year": "", "month": "", "date": ""}
+    elif on_board == "-1":
+        value["onBoardAfterGetOffer"] = ""
+    salary = str(_value(value["salary"], "salary"))
+    if salary != "4":
+        value["salaryOfHours"] = ""
+        value["salaryOfMonth"] = {"unitOfTenThousand": "", "unitOfThousand": ""}
+        value["salariesOfYear"] = ""
+    return data
 
 
 def job_condition_request_body(document: dict[str, Any]) -> dict[str, Any]:
@@ -147,7 +174,7 @@ def job_condition_request_body(document: dict[str, Any]) -> dict[str, Any]:
     else:
         out["onBoardAfterGetOffer"] = ""
         out["customOnBoardDate"] = {
-            "year": "" if _source_empty(date["year"]) else date["year"],
+            "year": _optional_year(date["year"], "customOnBoardDate.year"),
             "month": _optional_value(date["month"], "customOnBoardDate.month"),
             "date": _optional_value(date["date"], "customOnBoardDate.date"),
         }
