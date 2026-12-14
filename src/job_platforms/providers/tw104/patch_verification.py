@@ -59,8 +59,8 @@ def verify_optional_block_sidebar_transition(
         return True
     if not isinstance(old, list) or not isinstance(new, list):
         return False
-    before_empty = before.get(section, {}).get("formData") == {}
-    after_empty = after.get(section, {}).get("formData") == {}
+    before_empty = section not in before or before.get(section, {}).get("formData") == {}
+    after_empty = section not in after or after.get(section, {}).get("formData") == {}
     if before_empty and not after_empty:
         already = any(isinstance(r, dict) and r.get("id") == section for r in old)
         return (not already) and new == [*old, {"id": section}]

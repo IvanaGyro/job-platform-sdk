@@ -55,6 +55,9 @@ from .custom_themes import custom_theme_capabilities
 from .custom_layout_records import (
     LAYOUT_THEMES, layout_operation_body, verify_layout_mutation,
 )
+from .custom_rich_records import (
+    RICH_THEMES, rich_operation_body, verify_rich_mutation,
+)
 from .under18_records import under18_operation_body, verify_under18_operation
 from .portfolio_preview import conversion_file_id,convert_status_summary
 from .referrer_records import (
@@ -1237,6 +1240,74 @@ class Resume104Client:
                     await asyncio.sleep(0.75)
             raise VerificationError(
                 "104 CUSTOM layout request submitted but exact result unverified"
+            )
+
+    async def mutate_custom_rich(
+        self, resume_id: str | int, action: str, *, slot: int,
+        expected_timestamp: int | str,
+        theme: int | None = None, name: str | None = None,
+        contents: list[dict] | None = None,
+    ) -> dict:
+        """Guarded IMAGE=4 and MAGAZINE=5 CUSTOM slot CRUD with media lifecycle."""
+        if action not in ("create", "update", "delete"):
+            raise UnsupportedWrite("104 CUSTOM rich unsupported action")
+        if type(slot) is not int or not 1 <= slot <= 6:
+            raise UnsupportedWrite("104 CUSTOM rich invalid slot")
+        version = self._version(resume_id)
+        async with self._write_lock:
+            before = await self.get_resume(version)
+            if not revision_matches(before, expected_timestamp):
+                raise ConflictError("104 CUSTOM rich revision changed before operation")
+            options = None
+            if action == "create":
+                if f"custom{slot}" in before:
+                    raise UnsupportedWrite("104 CUSTOM rich slot already occupied")
+                options = self._data(await self.transport.get_json(
+                    "/profile/ajax/options"
+                ))
+            body = rich_operation_body(
+                before, action, slot=slot, theme=theme, name=name,
+                contents=contents, options=options,
+            )
+            method = {"create": "POST", "update": "PUT", "delete": "DELETE"}[action]
+            await self.transport.request(
+                method, "/profile/ajax/resumeByBlock/custom",
+                params={"vno": version}, json_data=body,
+            )
+            section = f"custom{slot}"
+            for attempt in range(4):
+                try:
+                    after = await self.get_resume(version)
+                    matched = verify_rich_mutation(
+                        before, after, action, slot=slot, body=body,
+                    )
+                except Exception:
+                    raise VerificationError(
+                        "104 CUSTOM rich submitted; read-back unavailable"
+                    ) from None
+                if (
+                    matched
+                    and verify_optional_block_sidebar_transition(
+                        before, after, section,
+                    )
+                    and verify_untouched_blocks(
+                        before, after, changed=(section, "sidebar"),
+                    )
+                ):
+                    current_theme = (
+                        theme if action == "create" else
+                        before[section]["formData"]["themeChoose"]
+                        ["selectedTheme"]["value"]
+                    )
+                    return {
+                        "resume_id": version, "section": section,
+                        "action": action, "theme": RICH_THEMES[current_theme],
+                        "persisted": True, "verified": True, "atomic": True,
+                    }
+                if attempt < 3:
+                    await asyncio.sleep(0.75)
+            raise VerificationError(
+                "104 CUSTOM rich request submitted but exact result unverified"
             )
 
     async def mutate_language(

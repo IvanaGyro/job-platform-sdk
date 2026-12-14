@@ -114,7 +114,7 @@ class ThemesTests(unittest.TestCase):
         self.assertEqual(Resume104Client.supported_custom_themes(), catalog)
         self.assertEqual([x["writer_scope"] for x in catalog["themes"]], [
             "single-no-media", "single-no-media", "single-text",
-            "offline-planner", "offline-planner",
+            "rich-image", "rich-magazine",
         ])
 
     def test_serializer_refuses_excess_or_incomplete_theme_content(self):

@@ -43,8 +43,8 @@ def custom_theme_capabilities() -> dict:
         1: ("raw-native-live; SDK/CLI/HTTP synthetic", "single-no-media"),
         2: ("raw-native-live; SDK/CLI/HTTP synthetic", "single-no-media"),
         3: ("SDK native CRUD live", "single-text"),
-        4: ("raw-native-image-create/delete live; no SDK writer", "offline-planner"),
-        5: ("raw-native create failed; no SDK writer", "offline-planner"),
+        4: ("SDK native IMAGE CRUD live-verified (2026-12-14)", "rich-image"),
+        5: ("SDK native MAGAZINE CRUD live-verified (2026-12-14)", "rich-magazine"),
     }
     return {
         "provider": "tw104", "source": "104 frontend module 5255",

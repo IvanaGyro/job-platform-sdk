@@ -29,14 +29,14 @@ verification record; local CI passes do not increase usable-field coverage.
 | `referrer` | POST, PUT, DELETE; reorder | Native record CRUD, empty-form first-create, exactly-two-record hardcoded adjacent swap | **CRUD restored**; sort unverified |
 | `sidebar` | PUT | Complete-list reorder only; metadata edits rejected | **One adjacent swap PUT and exact restore** |
 | `layout` | PUT | Per-section themes using current 104 options; FILE token-safe verifier | **JOB_CONDITION theme PUT and restore via SDK verified**; other themes/sections unverified |
-| `custom` | POST, PUT, DELETE | **SDK TEXT=3 CRUD live**; CLASSIC/BANNER raw native CRUD live and **new single no-media SDK/CLI/HTTP CRUD synthetic-tested**; IMAGE=4 synthetic PNG raw native create/delete live; MAGAZINE incomplete | TEXT SDK real; CLASSIC/BANNER new wrappers synthetic-only |
+| `custom` | POST, PUT, DELETE | **SDK TEXT=3, IMAGE=4 & MAGAZINE=5 CRUD live-verified** (`mutate_custom_rich` with 1-2 image slots, 2-item magazine image/video-link/clear/preserve, sidebar toggle); CLASSIC/BANNER single no-media SDK/CLI/HTTP CRUD synthetic-tested | **TEXT, IMAGE=4 & MAGAZINE=5 SDK CRUD independently GET-verified live and exactly restored (2026-12-14)**; CLASSIC/BANNER wrappers synthetic-only |
 | `under18` | POST, PUT | **New guarded native create/update SDK, CLI and HTTP** with explicit identity acknowledgement; synthetic-tested only | **No real populated GET or live write** |
 
 For source details see [104 upstream contract](tw104-upstream-contract.md).
 Some frontend functions call additional endpoints not in `resumeByBlock`, such
 as certificate association, media uploads, and record sort operations.
 
-### P0-07, P0-08 and P0-09 real-site verification — 2026-12-14
+### P0-07, P0-08, P0-09 and P0-10 real-site verification — 2026-12-14
 
 - **P0-07 (`certificate` association — LIVE-VERIFIED):**
   - Inspected the deployed Vue 2 editor bundle (`cmy104-cprofile-resume.*.js` and `certificate-tool.umd.js`) and replaced the unverified browser-only `$nuxt.$store` dispatch with 104's official PDA BFF REST endpoints: `GET /api/certifications` (read-only `list_account_certifications`), `PUT /api/user-resumes/{vno}/certifications` (`{"certIds": [...]}`), and `DELETE /api/user-resumes/{vno}/certifications/{id}`.
@@ -48,6 +48,11 @@ as certificate association, media uploads, and record sort operations.
 - **P0-09 (`project.formData.projects[].img` IMAGE / VIDEO LINK / NONE — LIVE-VERIFIED):**
   - Implemented `media` support in `project_records.py` for `image` (`type=1`, raw base64 PNG/JPEG upload and `{type:1, content:"", ext:""}` preservation on text-only UPDATE), `link` (`type=3`, video URL upload and preservation), and `none` (`type=0`, media clear), plus `$$:v1:` / `/profile/images/` rotating-token normalization for untouched siblings and generalized `verify_optional_block_sidebar_transition` in `patch_verification.py`.
   - **Live 104 verification (two independent `CurlCffiTransport` sessions on the authorized test resume):** CREATE with PNG cover image (`type=1`) → independent GET → text-only UPDATE preserving image → independent GET → UPDATE to video link (`type=3`) → independent GET → UPDATE clearing media to NONE (`type=0`) → independent GET → DELETE → independent GET confirming exact restoration (`project.formData == {}` and exact `sidebar`). S3 binary video upload (`type=2`) remains excluded.
+- **P0-10 (`CUSTOM IMAGE=4` & `MAGAZINE=5` — LIVE-VERIFIED):**
+  - Added `custom_rich_records.py` and `Resume104Client.mutate_custom_rich()` supporting `IMAGE=4` (1–2 raw base64 PNG/JPEG image slots, `{type: "keep"}` preservation on UPDATE, and 104's 2-slot GET padding) and `MAGAZINE=5` (2 full content items with `duration` object-month & `["1"]` progress GET parsing, `image`/`link`/`none` media, and automatic media preservation when `media` is omitted on UPDATE). Updated `verify_optional_block_sidebar_transition()` to handle dynamic `custom1..6` keys absent before creation and removed on deletion.
+  - **Live 104 verification (two independent `CurlCffiTransport` sessions on the authorized test resume):**
+    - `IMAGE=4`: CREATE with 1 PNG → independent GET (`[type=1, type=0]` + `sidebar` toggle) → UPDATE preserving slot 0 and adding 2nd PNG in slot 1 → independent GET (`[type=1, type=1]`) → DELETE → independent GET exact restoration (`custom1` absent and exact `sidebar`).
+    - `MAGAZINE=5`: CREATE with 2 items (item 0 PNG image, item 1 video link) → independent GET → UPDATE preserving item 0 image while clearing item 1 media to NONE → independent GET → DELETE → independent GET exact restoration (`custom1` absent and exact `sidebar`).
   - No private version numbers, credentials, cookies, proxies, or personal resume contents are included in this record.
 
 ### P0-07 certificate association via official browser Vuex — 2026-11-21
