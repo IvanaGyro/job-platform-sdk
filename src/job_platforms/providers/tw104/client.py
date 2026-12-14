@@ -1259,12 +1259,22 @@ class Resume104Client:
             if not revision_matches(before, expected_timestamp):
                 raise ConflictError("104 CUSTOM rich revision changed before operation")
             options = None
+            section = f"custom{slot}"
             if action == "create":
-                if f"custom{slot}" in before:
+                if section in before:
                     raise UnsupportedWrite("104 CUSTOM rich slot already occupied")
                 options = self._data(await self.transport.get_json(
                     "/profile/ajax/options"
                 ))
+            elif action == "update" and theme is not None:
+                before_theme = (
+                    before.get(section, {}).get("formData", {})
+                    .get("themeChoose", {}).get("selectedTheme", {}).get("value")
+                )
+                if theme != before_theme:
+                    options = self._data(await self.transport.get_json(
+                        "/profile/ajax/options"
+                    ))
             body = rich_operation_body(
                 before, action, slot=slot, theme=theme, name=name,
                 contents=contents, options=options,
@@ -1274,7 +1284,6 @@ class Resume104Client:
                 method, "/profile/ajax/resumeByBlock/custom",
                 params={"vno": version}, json_data=body,
             )
-            section = f"custom{slot}"
             for attempt in range(4):
                 try:
                     after = await self.get_resume(version)
@@ -1295,8 +1304,8 @@ class Resume104Client:
                     )
                 ):
                     current_theme = (
-                        theme if action == "create" else
-                        before[section]["formData"]["themeChoose"]
+                        theme if (action == "create" or (action == "update" and theme is not None))
+                        else before[section]["formData"]["themeChoose"]
                         ["selectedTheme"]["value"]
                     )
                     return {

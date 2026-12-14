@@ -113,7 +113,7 @@ class ThemesTests(unittest.TestCase):
         from job_platforms.providers.tw104.client import Resume104Client
         self.assertEqual(Resume104Client.supported_custom_themes(), catalog)
         self.assertEqual([x["writer_scope"] for x in catalog["themes"]], [
-            "single-no-media", "single-no-media", "single-text",
+            "rich-classic", "rich-banner", "single-text",
             "rich-image", "rich-magazine",
         ])
 

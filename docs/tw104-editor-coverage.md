@@ -29,14 +29,14 @@ verification record; local CI passes do not increase usable-field coverage.
 | `referrer` | POST, PUT, DELETE; reorder | Native record CRUD, empty-form first-create, exactly-two-record hardcoded adjacent swap | **CRUD restored**; sort unverified |
 | `sidebar` | PUT | Complete-list reorder only; metadata edits rejected | **One adjacent swap PUT and exact restore** |
 | `layout` | PUT | Per-section themes using current 104 options; FILE token-safe verifier | **JOB_CONDITION theme PUT and restore via SDK verified**; other themes/sections unverified |
-| `custom` | POST, PUT, DELETE | **SDK TEXT=3, IMAGE=4 & MAGAZINE=5 CRUD live-verified** (`mutate_custom_rich` with 1-2 image slots, 2-item magazine image/video-link/clear/preserve, sidebar toggle); CLASSIC/BANNER single no-media SDK/CLI/HTTP CRUD synthetic-tested | **TEXT, IMAGE=4 & MAGAZINE=5 SDK CRUD independently GET-verified live and exactly restored (2026-12-14)**; CLASSIC/BANNER wrappers synthetic-only |
+| `custom` | POST, PUT, DELETE | **All 5 themes (`CLASSIC=1`, `BANNER=2`, `TEXT=3`, `IMAGE=4`, `MAGAZINE=5`) unified SDK CRUD via `mutate_custom_rich`** (image/video-link/none media lifecycle, auto-preservation on update, cross-theme conversion, sidebar toggle; S3 binary video `type=2` excluded) | **All 5 themes CRUD + CLASSIC/BANNER media + full cross-theme conversion chain (`1→2→3→4→5`) independently GET-verified live and exactly restored (2026-12-14/15)** |
 | `under18` | POST, PUT | **New guarded native create/update SDK, CLI and HTTP** with explicit identity acknowledgement; synthetic-tested only | **No real populated GET or live write** |
 
 For source details see [104 upstream contract](tw104-upstream-contract.md).
 Some frontend functions call additional endpoints not in `resumeByBlock`, such
 as certificate association, media uploads, and record sort operations.
 
-### P0-07, P0-08, P0-09 and P0-10 real-site verification — 2026-12-14
+### P0-07, P0-08, P0-09, P0-10 and P0-11 real-site verification — 2026-12-14/15
 
 - **P0-07 (`certificate` association — LIVE-VERIFIED):**
   - Inspected the deployed Vue 2 editor bundle (`cmy104-cprofile-resume.*.js` and `certificate-tool.umd.js`) and replaced the unverified browser-only `$nuxt.$store` dispatch with 104's official PDA BFF REST endpoints: `GET /api/certifications` (read-only `list_account_certifications`), `PUT /api/user-resumes/{vno}/certifications` (`{"certIds": [...]}`), and `DELETE /api/user-resumes/{vno}/certifications/{id}`.
@@ -53,6 +53,9 @@ as certificate association, media uploads, and record sort operations.
   - **Live 104 verification (two independent `CurlCffiTransport` sessions on the authorized test resume):**
     - `IMAGE=4`: CREATE with 1 PNG → independent GET (`[type=1, type=0]` + `sidebar` toggle) → UPDATE preserving slot 0 and adding 2nd PNG in slot 1 → independent GET (`[type=1, type=1]`) → DELETE → independent GET exact restoration (`custom1` absent and exact `sidebar`).
     - `MAGAZINE=5`: CREATE with 2 items (item 0 PNG image, item 1 video link) → independent GET → UPDATE preserving item 0 image while clearing item 1 media to NONE → independent GET → DELETE → independent GET exact restoration (`custom1` absent and exact `sidebar`).
+- **P0-11 (`CUSTOM CLASSIC=1` & `BANNER=2` media + cross-theme conversion — LIVE-VERIFIED):**
+  - Extended `custom_rich_records.py` and `Resume104Client.mutate_custom_rich()` to cover all 5 CUSTOM themes (`1..5`) with image (`type=1`), video link (`type=3`), none (`type=0`), and auto-preservation on same-theme update, plus guarded cross-theme conversion on existing slots (validating live `optionsCustomTheme` and requiring explicit `contents` for the target theme).
+  - **Live 104 verification (two independent `CurlCffiTransport` sessions on the authorized test resume):** `CLASSIC=1` CREATE with PNG image → independent GET → UPDATE preserving image → independent GET → cross-theme conversion to `BANNER=2` with video link → independent GET → UPDATE clearing media to NONE → independent GET → cross-theme conversions `BANNER=2 → TEXT=3 → IMAGE=4 → MAGAZINE=5` (each independently GET-verified) → DELETE → independent GET exact restoration (`custom1` absent and exact `sidebar`).
   - No private version numbers, credentials, cookies, proxies, or personal resume contents are included in this record.
 
 ### P0-07 certificate association via official browser Vuex — 2026-11-21

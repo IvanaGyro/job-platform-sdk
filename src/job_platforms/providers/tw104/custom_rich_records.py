@@ -1,5 +1,8 @@
-"""104 CUSTOM IMAGE=4 and MAGAZINE=5 guarded CRUD with media lifecycle.
+"""104 CUSTOM unified guarded CRUD with media lifecycle & cross-theme conversion.
 
+Covers all 5 CUSTOM themes (CLASSIC=1, BANNER=2, TEXT=3, IMAGE=4, MAGAZINE=5),
+media upload/preserve/clear (IMAGE=1, LINK=3, NONE=0; S3 VIDEO=2 excluded),
+and cross-theme conversion on existing slots.
 Source: production Vuex 4228.postData(), theme constants 5255, and live
 104 GET/POST/PUT/DELETE read-back verification (2026-12-14).
 """
@@ -14,7 +17,8 @@ from job_platforms.core.errors import UnsupportedWrite
 from .custom_text_contract import _slot, _safe_text, _safe_html, custom_delete_body
 from .custom_themes import _duration, _url
 
-RICH_THEMES = {4: "IMAGE", 5: "MAGAZINE"}
+RICH_THEMES = {1: "CLASSIC", 2: "BANNER", 3: "TEXT", 4: "IMAGE", 5: "MAGAZINE"}
+_SINGLE_CONTENT_THEMES = frozenset({1, 2})
 _IMAGE_EXTS = frozenset({"png", "jpg", "jpeg"})
 _MAX_BINARY = 5 * 1024 * 1024
 _FILE_EMPTY = frozenset({
@@ -157,8 +161,26 @@ def _media_to_wire(
     raise UnsupportedWrite("104 CUSTOM rich media type must be none, image, link or keep")
 
 
+def _parse_standard_item(row: Any) -> dict:
+    if not isinstance(row, dict) or set(row) != {
+        "duration", "isInProgress", "introduction", "url", "file",
+    }:
+        raise UnsupportedWrite("104 CUSTOM content item shape unsupported")
+    media = row["file"]
+    if not isinstance(media, list) or len(media) != 1:
+        raise UnsupportedWrite("104 CUSTOM content item expects 1 file entry")
+    running = _parse_progress(row["isInProgress"])
+    return {
+        "duration": _parse_duration(row["duration"], running),
+        "isInProgress": running,
+        "introduction_html": _safe_html(row["introduction"]),
+        "url": _url(row["url"]),
+        "file": _validate_existing_file(media[0]),
+    }
+
+
 def rich_form(document: dict, *, slot: int) -> dict | None:
-    """Parse an existing IMAGE=4 or MAGAZINE=5 custom slot from 104 GET."""
+    """Parse any existing CUSTOM slot (themes 1..5) from 104 GET."""
     number = _slot(slot)
     if not isinstance(document, dict):
         raise UnsupportedWrite("104 CUSTOM rich resume missing")
@@ -196,41 +218,36 @@ def rich_form(document: dict, *, slot: int) -> dict | None:
         if any(f["type"] not in (0, 1) for f in parsed_files):
             raise UnsupportedWrite("104 CUSTOM IMAGE file slot has non-image type")
         return {"slot": number, "name": title, "theme": 4, "files": parsed_files}
-    # MAGAZINE = 5
-    if len(rows) != 2:
-        raise UnsupportedWrite("104 CUSTOM MAGAZINE expects exactly 2 content items")
-    items = []
-    for row in rows:
-        if not isinstance(row, dict) or set(row) != {
-            "duration", "isInProgress", "introduction", "url", "file",
-        }:
-            raise UnsupportedWrite("104 CUSTOM MAGAZINE content shape unsupported")
-        media = row["file"]
-        if not isinstance(media, list) or len(media) != 1:
-            raise UnsupportedWrite("104 CUSTOM MAGAZINE item expects 1 file entry")
-        running = _parse_progress(row["isInProgress"])
-        items.append({
-            "duration": _parse_duration(row["duration"], running),
-            "isInProgress": running,
-            "introduction_html": _safe_html(row["introduction"]),
-            "url": _url(row["url"]),
-            "file": _validate_existing_file(media[0]),
-        })
-    return {"slot": number, "name": title, "theme": 5, "items": items}
+    if theme == 3:
+        if len(rows) != 1:
+            raise UnsupportedWrite("104 CUSTOM TEXT expects 1 content item")
+        item = _parse_standard_item(rows[0])
+        if item["file"]["type"] != 0:
+            raise UnsupportedWrite("104 CUSTOM TEXT unexpected non-empty media")
+        return {"slot": number, "name": title, "theme": 3, "items": [item]}
+    expected_len = 2 if theme == 5 else 1
+    if len(rows) != expected_len:
+        raise UnsupportedWrite(
+            f"104 CUSTOM {RICH_THEMES[theme]} expects exactly {expected_len} content item(s)"
+        )
+    return {
+        "slot": number, "name": title, "theme": theme,
+        "items": [_parse_standard_item(r) for r in rows],
+    }
 
 
-def _magazine_item_to_wire(entry: Any, *, existing: dict | None) -> dict:
+def _standard_item_to_wire(entry: Any, *, existing: dict | None) -> dict:
     if not isinstance(entry, dict):
-        raise UnsupportedWrite("104 CUSTOM MAGAZINE item must be a dict")
+        raise UnsupportedWrite("104 CUSTOM content item must be a dict")
     allowed_keys = {"duration", "isInProgress", "introduction_html", "url", "media"}
     if not set(entry) <= allowed_keys:
-        raise UnsupportedWrite("104 CUSTOM MAGAZINE item has unknown fields")
+        raise UnsupportedWrite("104 CUSTOM content item has unknown fields")
     if existing is None:
         if set(entry) != allowed_keys:
-            raise UnsupportedWrite("104 CUSTOM MAGAZINE create item requires all fields")
+            raise UnsupportedWrite("104 CUSTOM create/convert item requires all fields")
         in_progress = entry["isInProgress"]
         if type(in_progress) is not bool:
-            raise UnsupportedWrite("104 CUSTOM MAGAZINE isInProgress must be boolean")
+            raise UnsupportedWrite("104 CUSTOM isInProgress must be boolean")
         file_wire = _media_to_wire(entry["media"], allow_link=True, existing=None)
         return {
             "duration": _duration(entry["duration"], in_progress),
@@ -239,10 +256,10 @@ def _magazine_item_to_wire(entry: Any, *, existing: dict | None) -> dict:
             "url": _url(entry["url"]),
             "file": [file_wire],
         }
-    # Update: merge with existing item; omitted media preserves existing media.
+    # Same-theme update: merge with existing item; omitted media preserves existing media.
     in_progress = entry.get("isInProgress", existing["isInProgress"])
     if type(in_progress) is not bool:
-        raise UnsupportedWrite("104 CUSTOM MAGAZINE isInProgress must be boolean")
+        raise UnsupportedWrite("104 CUSTOM isInProgress must be boolean")
     duration_in = entry.get("duration", existing["duration"])
     intro_in = entry.get("introduction_html", existing["introduction_html"])
     url_in = entry.get("url", existing["url"])
@@ -261,26 +278,46 @@ def _magazine_item_to_wire(entry: Any, *, existing: dict | None) -> dict:
     }
 
 
+def _text_item_to_wire(entry: Any, *, existing: dict | None) -> dict:
+    if not isinstance(entry, dict) or set(entry) != {"introduction_html"}:
+        raise UnsupportedWrite("104 CUSTOM TEXT item requires only introduction_html")
+    intro = _safe_html(entry["introduction_html"])
+    if not intro:
+        raise UnsupportedWrite("104 CUSTOM TEXT introduction_html required")
+    return {
+        "duration": {"startYear": "", "startMonth": "", "endYear": "", "endMonth": ""},
+        "isInProgress": 0,
+        "introduction": intro,
+        "url": "",
+        "file": [{"type": 0, "content": "", "ext": ""}],
+    }
+
+
+def _require_theme_in_options(theme: int, options: dict | None) -> None:
+    opt_list = options.get("optionsCustomTheme") if isinstance(options, dict) else None
+    if not isinstance(opt_list, list) or not any(
+        type(x.get("value")) is int and x["value"] == theme
+        for x in opt_list if isinstance(x, dict)
+    ):
+        raise UnsupportedWrite("104 CUSTOM theme not in current options")
+
+
 def rich_operation_body(
     before: dict, action: str, *, slot: int,
     theme: int | None = None, name: str | None = None,
     contents: list[dict] | None = None, options: dict | None = None,
 ) -> dict:
-    """Build native POST/PUT/DELETE payload for CUSTOM IMAGE=4 or MAGAZINE=5."""
+    """Build native POST/PUT/DELETE payload for CUSTOM themes 1..5 (including conversion)."""
     number = _slot(slot)
     if action not in ("create", "update", "delete") or not isinstance(before, dict):
         raise UnsupportedWrite("104 CUSTOM rich action/resume unsupported")
+    theme_changing = False
     if action == "create":
         if f"custom{number}" in before:
             raise UnsupportedWrite("104 CUSTOM rich slot already occupied")
         if type(theme) is not int or theme not in RICH_THEMES or name is None or contents is None:
             raise UnsupportedWrite("104 CUSTOM rich create requires theme, name and contents")
-        opt_list = options.get("optionsCustomTheme") if isinstance(options, dict) else None
-        if not isinstance(opt_list, list) or not any(
-            type(x.get("value")) is int and x["value"] == theme
-            for x in opt_list if isinstance(x, dict)
-        ):
-            raise UnsupportedWrite("104 CUSTOM rich theme not in current options")
+        _require_theme_in_options(theme, options)
         selected_theme = theme
         selected_name = _safe_text(name, "name", 30, required=True)
         original = None
@@ -292,20 +329,30 @@ def rich_operation_body(
             if any(v is not None for v in (theme, name, contents)):
                 raise UnsupportedWrite("104 CUSTOM rich delete takes no fields")
             return custom_delete_body(slot=number)
-        if theme is not None and (type(theme) is not int or theme != original["theme"]):
-            raise UnsupportedWrite("104 CUSTOM rich theme change unsupported")
-        if name is None and contents is None:
-            raise UnsupportedWrite("104 CUSTOM rich update requires name or contents")
-        selected_theme = original["theme"]
+        if theme is not None:
+            if type(theme) is not int or theme not in RICH_THEMES:
+                raise UnsupportedWrite("104 CUSTOM rich target theme unsupported")
+            if theme != original["theme"]:
+                theme_changing = True
+                _require_theme_in_options(theme, options)
+                if contents is None:
+                    raise UnsupportedWrite(
+                        "104 CUSTOM cross-theme conversion requires explicit contents for target theme"
+                    )
+        if name is None and contents is None and not theme_changing:
+            raise UnsupportedWrite("104 CUSTOM rich update requires changes")
+        selected_theme = theme if theme is not None else original["theme"]
         selected_name = (
             original["name"] if name is None
             else _safe_text(name, "name", 30, required=True)
         )
 
+    same_theme_original = original if (original is not None and not theme_changing) else None
+
     if selected_theme == 4:
         if contents is None:
-            assert original is not None
-            wire_files = [_existing_file_to_wire(f) for f in original["files"]]
+            assert same_theme_original is not None
+            wire_files = [_existing_file_to_wire(f) for f in same_theme_original["files"]]
         else:
             if not isinstance(contents, list) or len(contents) not in (1, 2):
                 raise UnsupportedWrite("104 CUSTOM IMAGE expects 1 or 2 content entries")
@@ -314,8 +361,8 @@ def rich_operation_body(
                 if not isinstance(entry, dict) or set(entry) != {"media"}:
                     raise UnsupportedWrite("104 CUSTOM IMAGE entry requires only media")
                 ex_file = (
-                    original["files"][idx]
-                    if original is not None and idx < len(original["files"])
+                    same_theme_original["files"][idx]
+                    if same_theme_original is not None and idx < len(same_theme_original["files"])
                     else None
                 )
                 wire_files.append(
@@ -324,20 +371,37 @@ def rich_operation_body(
         if not any(f["type"] == 1 for f in wire_files):
             raise UnsupportedWrite("104 CUSTOM IMAGE requires at least one image")
         blocks = [{"file": wire_files}]
-    else:
-        # MAGAZINE = 5
+    elif selected_theme == 3:
         if contents is None:
-            assert original is not None
-            blocks = [_magazine_item_to_wire({}, existing=item) for item in original["items"]]
+            assert same_theme_original is not None
+            blocks = [_text_item_to_wire(
+                {"introduction_html": same_theme_original["items"][0]["introduction_html"]},
+                existing=same_theme_original["items"][0],
+            )]
         else:
-            if not isinstance(contents, list) or len(contents) != 2:
-                raise UnsupportedWrite("104 CUSTOM MAGAZINE requires exactly 2 content items")
-            blocks = [
-                _magazine_item_to_wire(
-                    contents[i],
-                    existing=(original["items"][i] if original is not None else None),
+            if not isinstance(contents, list) or len(contents) != 1:
+                raise UnsupportedWrite("104 CUSTOM TEXT requires exactly 1 content item")
+            blocks = [_text_item_to_wire(
+                contents[0],
+                existing=(same_theme_original["items"][0] if same_theme_original is not None else None),
+            )]
+    else:
+        # CLASSIC=1, BANNER=2 (1 item) or MAGAZINE=5 (2 items)
+        expected_count = 2 if selected_theme == 5 else 1
+        if contents is None:
+            assert same_theme_original is not None
+            blocks = [_standard_item_to_wire({}, existing=item) for item in same_theme_original["items"]]
+        else:
+            if not isinstance(contents, list) or len(contents) != expected_count:
+                raise UnsupportedWrite(
+                    f"104 CUSTOM {RICH_THEMES[selected_theme]} requires exactly {expected_count} content item(s)"
                 )
-                for i in range(2)
+            blocks = [
+                _standard_item_to_wire(
+                    contents[i],
+                    existing=(same_theme_original["items"][i] if same_theme_original is not None else None),
+                )
+                for i in range(expected_count)
             ]
 
     return {"blockValueList": {"custom": {
@@ -385,7 +449,7 @@ def _file_matches_expected(got: dict, expected_wire: dict) -> bool:
 def verify_rich_mutation(
     before: dict, after: dict, action: str, *, slot: int, body: dict,
 ) -> bool:
-    """Verify target IMAGE=4/MAGAZINE=5 slot and untouched sibling custom slots."""
+    """Verify target CUSTOM slot (themes 1..5) and untouched sibling custom slots."""
     number = _slot(slot)
     target = f"custom{number}"
     if not isinstance(before, dict) or not isinstance(after, dict):
@@ -419,15 +483,13 @@ def verify_rich_mutation(
             for idx, exp in enumerate(want_files):
                 if not _file_matches_expected(got_files[idx], exp):
                     return False
-            # If 1 image was posted, 104 pads slot 1 with type=0.
             for extra in got_files[len(want_files):]:
                 if extra["type"] != 0:
                     return False
             return True
-        # MAGAZINE = 5
         want_items = want_custom["content"]
         got_items = got["items"]
-        if len(got_items) != 2 or len(want_items) != 2:
+        if len(got_items) != len(want_items):
             return False
         for g_item, w_item in zip(got_items, want_items):
             if int(g_item["isInProgress"]) != w_item["isInProgress"]:

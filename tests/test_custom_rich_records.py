@@ -16,6 +16,9 @@ PNG_B64 = (
 YT_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 OPTIONS = {
     "optionsCustomTheme": [
+        {"value": 1, "name": "CustomThemeClassic"},
+        {"value": 2, "name": "CustomThemeBanner"},
+        {"value": 3, "name": "CustomThemeText"},
         {"value": 4, "name": "CustomThemeImage"},
         {"value": 5, "name": "CustomThemeMagazine"},
     ]
@@ -219,6 +222,80 @@ class CustomRichRecordsTests(unittest.TestCase):
                 }],
                 options=OPTIONS,
             )
+
+    def test_classic_banner_media_and_cross_theme_conversion(self):
+        c_body = rich_operation_body(
+            BASE_DOC, "create", slot=1, theme=1, name="ClassicImg",
+            contents=[{
+                "duration": {"startYear": "2023", "startMonth": 2, "endYear": "2024", "endMonth": 5},
+                "isInProgress": False,
+                "introduction_html": "Classic intro",
+                "url": "https://example.com/c",
+                "media": {"type": "image", "content_base64": PNG_B64, "ext": "png"},
+            }],
+            options=OPTIONS,
+        )
+        after_c = deepcopy(BASE_DOC)
+        after_c["sidebar"].append({"id": "custom1"})
+        after_c["custom1"] = {
+            "formData": {
+                "custom": {
+                    "name": "ClassicImg",
+                    "sort": 1,
+                    "content": [{
+                        "duration": {
+                            "startYear": "2023", "startMonth": {"text": 2, "value": 2},
+                            "endYear": "2024", "endMonth": {"text": 5, "value": 5},
+                        },
+                        "isInProgress": [],
+                        "introduction": "Classic intro",
+                        "url": "https://example.com/c",
+                        "file": [{
+                            "type": 1,
+                            "fileId": "$$:v1:c1",
+                            "url": "/profile/images/$$:v1:c1?vno=synthetic",
+                            "thumbnailStatus": "",
+                            "thumbnailUrl": "",
+                        }],
+                    }],
+                },
+                "themeChoose": {
+                    "selectedTheme": {"text": "經典風格", "value": 1, "name": "CustomThemeClassic"}
+                },
+            }
+        }
+        self.assertTrue(verify_rich_mutation(BASE_DOC, after_c, "create", slot=1, body=c_body))
+
+        # Omitted media preserves existing CLASSIC image.
+        keep_body = rich_operation_body(
+            after_c, "update", slot=1, contents=[{"introduction_html": "Kept"}],
+        )
+        self.assertEqual(
+            keep_body["blockValueList"]["custom"]["custom"]["content"][0]["file"],
+            [{"type": 1, "content": "", "ext": ""}],
+        )
+
+        # Cross-theme conversion without explicit contents is rejected.
+        with self.assertRaises(UnsupportedWrite):
+            rich_operation_body(after_c, "update", slot=1, theme=2, options=OPTIONS)
+
+        # Cross-theme conversion CLASSIC=1 -> BANNER=2 with video link succeeds.
+        conv_body = rich_operation_body(
+            after_c, "update", slot=1, theme=2, name="BannerLink",
+            contents=[{
+                "duration": {"startYear": "2024", "startMonth": 1, "endYear": "", "endMonth": 0},
+                "isInProgress": True,
+                "introduction_html": "Banner intro",
+                "url": "https://example.com/b",
+                "media": {"type": "link", "url": YT_URL},
+            }],
+            options=OPTIONS,
+        )
+        self.assertEqual(conv_body["blockValueList"]["custom"]["themeChoose"]["selectedTheme"], 2)
+        self.assertEqual(
+            conv_body["blockValueList"]["custom"]["custom"]["content"][0]["file"],
+            [{"type": 3, "content": YT_URL, "ext": ""}],
+        )
 
 
 if __name__ == "__main__":
