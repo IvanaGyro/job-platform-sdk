@@ -15,6 +15,7 @@ from .transport import BrowserResponse, BrowserTransport, BrowserUpload
 
 class CurlCffiTransport:
     ORIGIN = BrowserTransport.ORIGIN
+    ORI_DOC_URL = "https://ori.doc.104.com.tw/"
     IMPERSONATE = "chrome146"
 
     def __init__(self, session: Any, *, allow_writes: bool = False):
@@ -229,6 +230,69 @@ class CurlCffiTransport:
 
     async def put_json(self, path: str, data: Any, *, params: dict | None = None) -> Any:
         return (await self.request("PUT", path, json_data=data, params=params)).data
+
+    async def upload_to_ori_doc(
+        self,
+        *,
+        fields: dict[str, str],
+        filename: str,
+        content_type: str,
+        content: bytes,
+    ) -> BrowserResponse:
+        """Upload one presigned media object to 104's S3 bucket (ori.doc.104.com.tw)."""
+        if self._closed:
+            raise RuntimeError("104 HTTP transport is closed")
+        if not self._allow_writes:
+            raise UnsupportedWrite(
+                "HTTP transport is read-only unless allow_writes=True"
+            )
+        required = (
+            "key", "content-type", "acl", "X-Amz-Credential",
+            "X-Amz-Algorithm", "X-Amz-Date", "policy", "X-Amz-Signature",
+        )
+        if any(not isinstance(fields.get(k), str) or not fields[k] for k in required):
+            raise ValueError("Missing required S3 upload signature fields")
+        async with self._lock:
+            from curl_cffi import CurlMime
+            mime = CurlMime()
+            try:
+                for key in required:
+                    mime.addpart(name=key, data=fields[key].encode("utf-8"))
+                mime.addpart(
+                    name="file",
+                    content_type=content_type,
+                    filename=filename,
+                    data=content,
+                )
+            except Exception:
+                mime.close()
+                raise ValueError("Failed to prepare S3 multipart upload") from None
+            try:
+                response = await self._session.request(
+                    "POST",
+                    self.ORI_DOC_URL,
+                    multipart=mime,
+                    headers={
+                        "Origin": self.ORIGIN,
+                        "Referer": self.ORIGIN + "/profile",
+                        "Sec-Fetch-Site": "same-site",
+                        "Sec-Fetch-Mode": "cors",
+                        "Sec-Fetch-Dest": "empty",
+                    },
+                )
+            except Exception:
+                raise VerificationError(
+                    "104 S3 video upload outcome unknown; inspect before retrying"
+                ) from None
+            finally:
+                mime.close()
+            status = response.status_code
+            if not 200 <= status < 300:
+                raise VerificationError(
+                    f"104 S3 video upload returned HTTP {status}"
+                )
+            ctype = response.headers.get("content-type", "").split(";")[0].lower()
+            return BrowserResponse(status=status, content_type=ctype, data=None)
 
     async def ensure_authenticated(self) -> bool:
         try:

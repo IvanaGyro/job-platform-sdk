@@ -344,9 +344,150 @@ class ProjectMediaTests(unittest.TestCase):
             after_link, after_clear, "update", body=clear_body, position=1,
         ))
 
+    def test_video_s3_upload_preserve_and_verify(self):
+        import asyncio, base64, struct
+        from job_platforms.providers.tw104.client import Resume104Client
+        from job_platforms.providers.tw104.project_records import extract_project_video_upload
+        from job_platforms.providers.tw104.transport import BrowserResponse
+
+        def make_mp4():
+            ftyp = struct.pack(">I4s", 20, b"ftyp") + b"isom\x00\x00\x02\x00isom"
+            return base64.b64encode(ftyp + b"\x00" * 16).decode("ascii")
+
+        mp4_b64 = make_mp4()
+        video_media = {
+            "type": "video",
+            "filename": "demo.mp4",
+            "ext": "mp4",
+            "content_base64": mp4_b64,
+        }
+        extracted = extract_project_video_upload({"media": video_media})
+        self.assertEqual(extracted["filename"], "demo.mp4")
+        self.assertEqual(extracted["content_type"], "video/mp4")
+        self.assertEqual(extracted["ext"], "mp4")
+
+        # Without uploaded_video signature result, project_operation_body refuses.
+        with self.assertRaises(UnsupportedWrite):
+            project_operation_body(
+                EMPTY, "create",
+                changes={**deepcopy(CHANGES), "media": video_media},
+                options=OPTIONS,
+            )
+
+        body = project_operation_body(
+            EMPTY, "create",
+            changes={**deepcopy(CHANGES), "media": video_media},
+            options=OPTIONS,
+            uploaded_video=("sig_file_id_123", "mp4"),
+        )
+        self.assertEqual(
+            body["blockValueList"]["project"]["projects"][0]["file"],
+            {"type": 2, "content": "sig_file_id_123", "ext": "mp4"},
+        )
+
+        after_create = deepcopy(EMPTY)
+        after_create["resumeTimestamp"] = 101
+        after_create["project"]["formData"] = {
+            "themeChoose": {"selectedTheme": {"text": "One", "value": 1, "name": "ProjectTheme1Column"}},
+            "projects": [{
+                **deepcopy(CHANGES),
+                "isInProgress": [],
+                "img": {
+                    "type": 2,
+                    "fileId": "$$:v1:vidA",
+                    "url": "",
+                    "thumbnailStatus": 1,
+                    "thumbnailUrl": "",
+                },
+                "sort": 1,
+            }],
+        }
+        self.assertTrue(verify_project_operation(
+            EMPTY, after_create, "create", body=body, position=None,
+        ))
+
+        # Text-only update preserves S3 video with {type:2, content:"", ext:""}.
+        upd_body = project_operation_body(
+            after_create, "update", position=1, changes={"name": "Renamed Video"},
+        )
+        self.assertEqual(
+            upd_body["blockValueList"]["project"]["projects"][0]["file"],
+            {"type": 2, "content": "", "ext": ""},
+        )
+        after_upd = deepcopy(after_create)
+        after_upd["resumeTimestamp"] = 102
+        after_upd["project"]["formData"]["projects"][0]["name"] = "Renamed Video"
+        self.assertTrue(verify_project_operation(
+            after_create, after_upd, "update", body=upd_body, position=1,
+        ))
+
+        # Client integration: uploadSignature -> upload_to_ori_doc -> POST project.
+        class FakeVideoTransport:
+            def __init__(self):
+                self.doc = {
+                    **deepcopy(EMPTY),
+                    "vno": "abc12345",
+                    "resumeTimestamp": 1760000100,
+                    "sidebar": {"formData": {"sidebar": []}},
+                }
+                self.s3_calls = []
+                self.req_calls = []
+
+            async def get_json(self, path, *, params=None):
+                if path == "/profile/ajax/options":
+                    return {"data": deepcopy(OPTIONS)}
+                return {"data": {
+                    **deepcopy(self.doc),
+                    "resume": {"vno": "abc12345"},
+                }}
+
+            async def upload_to_ori_doc(self, *, fields, filename, content_type, content):
+                self.s3_calls.append((fields["key"], filename, content_type, len(content)))
+                return BrowserResponse(status=204, content_type="", data=None)
+
+            async def request(self, method, path, *, params=None, json_data=None, **kw):
+                self.req_calls.append((method, path))
+                if path == "/profile/ajax/uploadSignature":
+                    return BrowserResponse(status=200, content_type="application/json", data={
+                        "data": {
+                            "uploadDomain": "ori.doc.104.com.tw",
+                            "objectKey": "video/key.mp4",
+                            "fileId": "fid_s3_999",
+                            "acl": "private",
+                            "xAmzCredential": "cred",
+                            "xAmzAlgorithm": "AWS4-HMAC-SHA256",
+                            "xAmzDate": "20261215T000000Z",
+                            "policyDocument": "pol",
+                            "signature": "sig",
+                        }
+                    })
+                if method == "POST" and path == "/profile/ajax/resumeByBlock/project":
+                    self.doc = {
+                        **deepcopy(after_create),
+                        "vno": "abc12345",
+                        "resumeTimestamp": 1760000101,
+                        "sidebar": {"formData": {"sidebar": []}},
+                    }
+                    return BrowserResponse(status=200, content_type="application/json", data={"data": {}})
+                raise AssertionError(f"Unexpected {method} {path}")
+
+        tx = FakeVideoTransport()
+        client = Resume104Client(None, transport=tx)
+        res = asyncio.run(client.mutate_project(
+            "abc12345", "create",
+            expected_timestamp=1760000100,
+            changes={**deepcopy(CHANGES), "media": video_media},
+        ))
+        self.assertTrue(res["verified"])
+        self.assertEqual(len(tx.s3_calls), 1)
+        self.assertEqual(tx.s3_calls[0][0], "video/key.mp4")
+
     def test_rejects_invalid_media_payloads(self):
         invalid_media = [
             {"type": "video", "content_base64": "abc"},
+            {"type": "video", "filename": "bad.avi", "ext": "avi", "content_base64": SAMPLE_PNG_B64},
+            {"type": "video", "filename": "mismatch.mov", "ext": "mp4", "content_base64": SAMPLE_PNG_B64},
+            {"type": "video", "filename": "notmp4.mp4", "ext": "mp4", "content_base64": SAMPLE_PNG_B64},
             {"type": "image", "content_base64": f"data:image/png;base64,{SAMPLE_PNG_B64}", "ext": "png"},
             {"type": "image", "content_base64": "not-valid-base64!!!", "ext": "png"},
             {"type": "image", "content_base64": SAMPLE_PNG_B64, "ext": "gif"},

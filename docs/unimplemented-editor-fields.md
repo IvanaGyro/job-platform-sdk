@@ -13,18 +13,20 @@
 
 - **P0-07（證照關聯／解除）已於 2026-12-14 通過真實 104 網站驗證：** 改用官方 PDA BFF REST 端點（`GET /api/certifications`、`PUT /api/user-resumes/{vno}/certifications`、`DELETE /api/user-resumes/{vno}/certifications/{id}`），支援真實 UUID 證照 ID 與空區塊／`sidebar` 切換，已於授權測試履歷完成關聯、獨立 GET 讀回、解除與精確還原。
 - **P0-08（`language.formData.languages.foreign[].certificate`）已於 2026-12-14 確認由 104 官方前端下線：** 檢視線上 `language-editor` 與 Vuex `96e2` 確認載入時會透過 `handleCertificate` 移除 `foreign[].certificate`，`postData` 不再送出證照欄位，UI 引導改至 `#form-component-certificate`（即 P0-07）。此項由 P0-07 取代，不臆造無效 writer。
-- **P0-09（`project.formData.projects[].img` 圖片／影片連結／清除）已於 2026-12-14 通過真實 104 網站驗證：** 已實作並於授權測試履歷以雙獨立 HTTP session 通過 PNG 圖片（`type=1`）CREATE、純文字 UPDATE 保留既有圖片、影片連結（`type=3`）UPDATE、清除媒體（`type=0`）UPDATE、DELETE 及精確還原（`project.formData == {}` 與 `sidebar` 一致）。S3 實體影片上傳（`type=2`）仍維持未實作／排除。
+- **P0-09（`project.formData.projects[].img` 圖片／影片連結／清除）與 P0-09b（S3 實體影片上傳 `type=2`）已於 2026-12-14～15 全部通過真實 104 網站驗證：** 已實作並於授權測試履歷以雙獨立 HTTP session 通過 PNG 圖片（`type=1`）、S3 實體影片（`type=2`，經 `POST /profile/ajax/uploadSignature` 與 `POST https://ori.doc.104.com.tw/`）、影片連結（`type=3`）、純文字 UPDATE 保留既有圖片／影片／連結、清除媒體（`type=0`）、DELETE 及精確還原（`project.formData == {}` 與 `sidebar` 一致）。
 - **P0-10（CUSTOM `IMAGE=4`／`MAGAZINE=5`）已於 2026-12-14 通過真實 104 網站驗證：** 新增 `custom_rich_records.py` 與 `mutate_custom_rich()`，並修正 `verify_optional_block_sidebar_transition()` 支援 `custom1..6` 動態區塊增刪。已於授權測試履歷以雙獨立 HTTP session 通過 `IMAGE=4`（1 圖 CREATE → 保留圖 1 並新增圖 2 UPDATE → DELETE 精確還原）與 `MAGAZINE=5`（雙內容區塊圖片 + 影片連結 CREATE → 自動保留圖片與清除媒體 UPDATE → DELETE 精確還原）。
 - **P0-11（CUSTOM `CLASSIC=1`／`BANNER=2` 媒體欄位與跨版型轉換）已於 2026-12-15 通過真實 104 網站驗證：** 擴充 `custom_rich_records.py` 與 `mutate_custom_rich()` 統一支援全部 5 種版型（`1..5`）之圖片／影片連結／清除／保留，以及既有 slot 的跨版型轉換（轉換時驗證 live `optionsCustomTheme` 並要求明確提供目標版型內容）。已於授權測試履歷以雙獨立 HTTP session 通過 `CLASSIC=1` 圖片 CREATE → 保留圖片 UPDATE → 跨版型轉 `BANNER=2` 影片連結 → 清除媒體 → 依序跨版型轉 `TEXT=3` → `IMAGE=4` → `MAGAZINE=5` → DELETE 精確還原。
-- **下一個尚未實作 ID 為 P0-12（`portfolio.formData.portfolios[]` 既有項目 UPDATE／安全替換）。**
+- **P0-12（`portfolio.formData.portfolios[]` 既有項目 UPDATE）已於 2026-12-15 確認 104 官方無此端點與 UI 流程：** 檢視線上 `app.js` 模組 `44aa`（PORTFOLIO Vuex）與 `a461`（`portfolio-editor`），僅提供 `CREATE`／`INSERT`（`POST /profile/ajax/resumeByBlock/portfolio`）、`DELETE` 與 `SORT`（`PUT /profile/ajax/swapRecordBySort`），無任何 `UPDATE` action、無既有項目編輯 UI、亦無 `PUT /profile/ajax/resumeByBlock/portfolio` 呼叫（實測送出 `PUT` 回傳 HTTP 400 `code: 31002`）。依規則不得以刪除重建冒充 UPDATE。
+- **P0-13（PORTFOLIO 暫存上傳檔清理／轉檔取消）已於 2026-12-15 確認 104 官方無後端取消／清理端點：** 檢視線上 `app.js` 模組 `44aa` 與 `a461`，轉檔僅有 `POST /profile/ajax/convertPreviewThumbnail` 與 `GET /profile/ajax/convertStatus?fileId=...`；使用者於編輯器取消時（`prev()`）僅在前端執行 `clearInterval`，無任何後端取消或暫存檔刪除 API（亦實測確認舊路徑 `/api/resumes/files/convert-status` 已回傳 HTTP 404，現行路由為 `/profile/ajax/convertStatus`）。
+- **P0 後半（P0-07～P0-13）已全數結案（P0-01～P0-06 依使用者指示持續暫緩）；後續主線進入 B 節 P1-01 起。**
 
-- [最新實測證據（2026-12-14～2026-12-15）](tw104-editor-coverage.md#p0-07-p0-08-p0-09-p0-10-and-p0-11-real-site-verification--2026-12-1415)
+- [最新實測證據（2026-12-14～2026-12-15）](tw104-editor-coverage.md#p0-07-p0-08-p0-09-p0-09b-p0-10-p0-11-p0-12-and-p0-13-real-site-verification--2026-12-1415)
 - [登入、proxy 與 browser／curl 偵錯流程](tw104-login-troubleshooting.md)
 
 ## A. 104：仍未實作的欄位缺口
 
-> **P0-07、P0-09（圖片／影片連結／清除）、P0-10（CUSTOM `IMAGE=4`／`MAGAZINE=5`）與 P0-11（CUSTOM `CLASSIC=1`／`BANNER=2` 媒體與跨版型轉換）已完成並通過真實網站驗證；P0-08 已確認由官方前端下線並由 P0-07 取代。**
-> 下一項尚未實作的優先 ID 為 **P0-12**（P0-01～P0-06 依使用者指示持續暫緩）。
+> **P0 後半（P0-07～P0-13）已全數結案：** P0-07、P0-09、P0-09b、P0-10、P0-11 皆已通過真實 104 網站雙獨立 session 驗證與精確還原；P0-08 已確認下線由 P0-07 取代；P0-12 與 P0-13 已確認 104 官方前端與後端無對應原生端點。
+> **P0-01～P0-06 依使用者指示持續暫緩。**
 
 | ID | 尚缺的原生欄位／能力 | 現有證據、實作缺口與交付目標 |
 |---|---|---|
@@ -34,9 +36,6 @@
 | **P0-04** | `info.formData.info.showPersonalLink` 個人連結顯示控制 | 真實 GET 有此鍵、`INFO_PATHS` 沒有；既有 `personalLink1..3{Type,Url}` 已實作，不可重做。先確認這個開關是否為實際可編輯 UI。 |
 | **P0-05** | `info.formData.themeChoose.backgroundColor` 背景色 | INFO serializer 已讀取、保留此值；無單獨寫入欄位路徑。`set_theme` 已能改 theme ID，**不等於**能編輯背景色。需映射顏色選擇與保存條件。 |
 | **P0-06** | `info.formData.info.personalCover`、`personalHeadshotFileId`、`personalImageUrl` 封面／頭像與可能相關的 `delAvatar` | 已觀察到 GET／頂層鍵，但尚無完整頭像／封面上傳、替換、清除的 writer。先區分唯讀顯示 URL、檔案 ID 與真正可修改控制，再補媒體生命週期。 |
-| **P0-09b** | `project.formData.projects[].img` 之 S3 實體影片上傳（`type=2`） | P0-09 之圖片（`type=1`）、影片連結（`type=3`）、清除（`type=0`）與既有媒體保留已於 2026-12-14 通過真實網站驗證；僅剩 S3 實體影片上傳流程（`type=2`）尚未實作。 |
-| **P0-12** | `portfolio.formData.portfolios[]` **既有** LINK 名稱／URL 修改、FILE 更換／重新命名 | `mutate_portfolio()` 只有 LINK CREATE／單筆 DELETE；FILE 上傳與 DELETE 另有實作。沒有現有項目的 UPDATE／安全替換路徑。需保留其他附件與順序，不得用無法確認的刪除重建冒充 UPDATE。 |
-| **P0-13** | PORTFOLIO 暫存上傳檔清理、必要的轉檔取消／產物替換 | `request_portfolio_conversion()` 已能發出轉檔請求，`get_portfolio_conversion_status()` 已能查詢狀態；**只有**暫存檔清理／取消／替換的完整可控生命週期尚無 writer。勿列已實作的轉檔與查詢為缺失。 |
 
 ## B. 104：特定寫入分支與操作仍缺實作
 

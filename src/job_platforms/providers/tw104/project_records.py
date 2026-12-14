@@ -1,11 +1,13 @@
-"""104 PROJECT native CRUD with image/video-link media support (P0-09).
+"""104 PROJECT native CRUD with image/video/video-link media support (P0-09 & P0-09b).
 
-Source: public 104 frontend module 1d22 postData() and live 104 GET/POST/PUT/DELETE.
+Source: public 104 frontend module 1d22 postData(), uploadSignature (oc),
+oriDoc S3 POST (ic), and live 104 GET/POST/PUT/DELETE.
 Supports:
   - No-media records (file.type=0)
   - Cover image upload/replace/preserve/clear (file.type=1, PNG/JPEG base64)
+  - S3 binary video upload/replace/preserve/clear (file.type=2, MP4/MOV via uploadSignature + ori.doc.104.com.tw)
   - Video link attach/replace/preserve/clear (file.type=3, YouTube/Facebook/Vimeo URL)
-  - Safe preservation of existing image/link media on text-only UPDATE
+  - Safe preservation of existing image/video/link media on text-only UPDATE
   - Deletion and exact empty-block restoration
 """
 from __future__ import annotations
@@ -24,6 +26,8 @@ GET_FIELDS = FORM_FIELDS | {"sort", "img"}
 DURATION_FIELDS = frozenset({"startYear", "startMonth", "endYear", "endMonth"})
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_EXTS = frozenset({"png", "jpg", "jpeg"})
+MAX_VIDEO_BYTES = 10 * 1024 * 1024
+VIDEO_MIME_BY_EXT = {"mp4": "video/mp4", "mov": "video/quicktime"}
 
 
 def _text(value: Any, field: str, max_chars: int, *, required: bool = False) -> str:
@@ -109,7 +113,53 @@ def _validate_image_media(media: dict) -> dict:
     return {"type": 1, "content": b64, "ext": ext_low}
 
 
-def _media_to_wire(media: Any) -> dict:
+def extract_project_video_upload(changes: Any) -> dict | None:
+    """Validate and extract a binary video payload if media.type == 'video'."""
+    if not isinstance(changes, dict):
+        return None
+    media = changes.get("media")
+    if not isinstance(media, dict) or not isinstance(media.get("type"), str):
+        return None
+    if media["type"].lower() != "video":
+        return None
+    if set(media) != {"type", "filename", "content_base64", "ext"}:
+        raise UnsupportedWrite(
+            "104 PROJECT video media requires filename, content_base64 and ext"
+        )
+    filename = media["filename"]
+    ext = media["ext"]
+    b64 = media["content_base64"]
+    if (
+        not isinstance(filename, str) or not filename or len(filename) > 120
+        or any(ch in filename for ch in ("/", "\\", "\x00", "\r", "\n"))
+    ):
+        raise UnsupportedWrite("104 PROJECT video filename invalid")
+    if not isinstance(ext, str) or ext.lower() not in VIDEO_MIME_BY_EXT:
+        raise UnsupportedWrite("104 PROJECT video ext must be mp4 or mov")
+    ext_low = ext.lower()
+    if "." not in filename or filename.rsplit(".", 1)[-1].lower() != ext_low:
+        raise UnsupportedWrite("104 PROJECT video filename extension mismatch")
+    if not isinstance(b64, str) or not b64 or "," in b64:
+        raise UnsupportedWrite("104 PROJECT video content_base64 must be raw base64")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        raise UnsupportedWrite("104 PROJECT video content_base64 is invalid") from None
+    if not 16 <= len(raw) <= MAX_VIDEO_BYTES:
+        raise UnsupportedWrite("104 PROJECT video size out of bounds")
+    if raw[4:8] != b"ftyp":
+        raise UnsupportedWrite("104 PROJECT invalid MP4/MOV ftyp signature")
+    return {
+        "filename": filename,
+        "ext": ext_low,
+        "content_type": VIDEO_MIME_BY_EXT[ext_low],
+        "content": raw,
+    }
+
+
+def _media_to_wire(
+    media: Any, *, uploaded_video: tuple[str, str] | None = None,
+) -> dict:
     if not isinstance(media, dict) or not isinstance(media.get("type"), str):
         raise UnsupportedWrite("104 PROJECT media must be an object with string type")
     kind = media["type"].lower()
@@ -119,6 +169,17 @@ def _media_to_wire(media: Any) -> dict:
         return {"type": 0, "content": "", "ext": ""}
     if kind == "image":
         return _validate_image_media(media)
+    if kind == "video":
+        extract_project_video_upload({"media": media})
+        if (
+            uploaded_video is None
+            or not isinstance(uploaded_video[0], str) or not uploaded_video[0]
+            or uploaded_video[1] not in VIDEO_MIME_BY_EXT
+        ):
+            raise UnsupportedWrite(
+                "104 PROJECT video media requires S3 upload signature result"
+            )
+        return {"type": 2, "content": uploaded_video[0], "ext": uploaded_video[1]}
     if kind == "link":
         if set(media) != {"type", "url"}:
             raise UnsupportedWrite("104 PROJECT link media requires only url")
@@ -147,6 +208,13 @@ def _existing_img_to_wire(img: Any) -> dict:
         # Live-verified on 104: PUT with {type:1, content:"", ext:""} preserves
         # the existing uploaded cover image without wiping or re-uploading.
         return {"type": 1, "content": "", "ext": ""}
+    if kind == 2:
+        file_id = img.get("fileId")
+        if not isinstance(file_id, str) or not file_id:
+            raise UnsupportedWrite("104 PROJECT existing video metadata incomplete")
+        # Live-verified on 104: PUT with {type:2, content:"", ext:""} preserves
+        # the existing uploaded S3 video without wiping or re-uploading.
+        return {"type": 2, "content": "", "ext": ""}
     if kind == 3:
         url = img.get("url")
         if not isinstance(url, str) or not url:
@@ -268,6 +336,7 @@ def _wire_fields(data: dict, *, file_obj: dict, include_sort: bool) -> dict:
 def project_operation_body(
     doc: dict, action: str, *, changes: dict | None = None,
     position: int | None = None, options: dict | None = None,
+    uploaded_video: tuple[str, str] | None = None,
 ) -> dict:
     if action not in ("create", "update", "delete"):
         raise UnsupportedWrite("104 PROJECT action unsupported")
@@ -286,7 +355,8 @@ def project_operation_body(
         editable = _fields(changes, first=True)
         media = editable.pop("media", None)
         file_obj = (
-            _media_to_wire(media) if media is not None
+            _media_to_wire(media, uploaded_video=uploaded_video)
+            if media is not None
             else {"type": 0, "content": ""}
         )
         payload = _wire_fields(editable, file_obj=file_obj, include_sort=False)
@@ -299,7 +369,8 @@ def project_operation_body(
         fields = _fields(changes, first=False)
         media = fields.pop("media", None)
         file_obj = (
-            _media_to_wire(media) if media is not None
+            _media_to_wire(media, uploaded_video=uploaded_video)
+            if media is not None
             else _existing_img_to_wire(original["img"])
         )
         row = {**original, **fields}
@@ -311,16 +382,20 @@ def project_operation_body(
 
 
 def _normalize_sibling(row: dict) -> dict:
-    """Compare sibling projects while masking rotating 104 IMAGE signed tokens."""
+    """Compare sibling projects while masking rotating 104 IMAGE/VIDEO signed tokens."""
     copy = {k: deepcopy(v) for k, v in row.items() if k != "sort"}
     img = copy.get("img")
-    if isinstance(img, dict) and img.get("type") == 1:
+    if isinstance(img, dict) and img.get("type") in (1, 2):
         normalized = {}
         for k, v in img.items():
             if k == "fileId" and isinstance(v, str) and v.startswith("$$:v1:"):
                 normalized[k] = "<rotating-token>"
-            elif k == "url" and isinstance(v, str) and v.startswith("/profile/images/"):
+            elif k == "url" and isinstance(v, str) and (
+                v.startswith("/profile/images/") or v.startswith("https://")
+            ):
                 normalized[k] = "<rotating-url>"
+            elif k == "thumbnailUrl" and isinstance(v, str) and v:
+                normalized[k] = "<rotating-thumb>"
             else:
                 normalized[k] = v
         copy["img"] = normalized
@@ -343,6 +418,10 @@ def _row_matches_expected(row: dict, expected: dict, *, include_sort: bool) -> b
         url = img.get("url")
         if (not isinstance(file_id, str) or not file_id
                 or not isinstance(url, str) or not url.startswith("/profile/images/")):
+            return False
+    elif kind == 2:
+        file_id = img.get("fileId")
+        if not isinstance(file_id, str) or not file_id:
             return False
     elif kind == 3:
         if img.get("url") != expected_file["content"]:

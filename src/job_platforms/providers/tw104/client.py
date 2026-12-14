@@ -39,6 +39,7 @@ from .certificate_connection_records import (
     verify_certificate_association, verify_certificate_sidebar_transition,
 )
 from .project_records import (
+    extract_project_video_upload,
     project_records, project_operation_body, verify_project_operation,
 )
 from .portfolio_records import (
@@ -821,6 +822,48 @@ class Resume104Client:
                 "verified; inspect before retrying"
             )
 
+    async def _upload_project_video(
+        self, version: str, video: dict,
+    ) -> tuple[str, str]:
+        """Request 104 uploadSignature and upload video bytes to ori.doc.104.com.tw."""
+        uploader = getattr(self.transport, "upload_to_ori_doc", None)
+        if not callable(uploader):
+            raise UnsupportedWrite(
+                "104 PROJECT S3 video upload requires a transport supporting upload_to_ori_doc"
+            )
+        sig_resp = await self.transport.request(
+            "POST",
+            "/profile/ajax/uploadSignature",
+            json_data={"vno": version, "fileName": video["filename"]},
+        )
+        sig = self._data(sig_resp.data)
+        if not isinstance(sig, dict):
+            raise VerificationError("104 uploadSignature response invalid")
+        if sig.get("uploadDomain") != "ori.doc.104.com.tw":
+            raise VerificationError("104 uploadSignature returned unexpected uploadDomain")
+        required_sig = (
+            "objectKey", "fileId", "acl", "xAmzCredential",
+            "xAmzAlgorithm", "xAmzDate", "policyDocument", "signature",
+        )
+        if any(not isinstance(sig.get(k), str) or not sig[k] for k in required_sig):
+            raise VerificationError("104 uploadSignature missing required S3 fields")
+        await uploader(
+            fields={
+                "key": sig["objectKey"],
+                "content-type": video["content_type"],
+                "acl": sig["acl"],
+                "X-Amz-Credential": sig["xAmzCredential"],
+                "X-Amz-Algorithm": sig["xAmzAlgorithm"],
+                "X-Amz-Date": sig["xAmzDate"],
+                "policy": sig["policyDocument"],
+                "X-Amz-Signature": sig["signature"],
+            },
+            filename=video["filename"],
+            content_type=video["content_type"],
+            content=video["content"],
+        )
+        return sig["fileId"], video["ext"]
+
     async def mutate_project(
         self,
         resume_id: str | int,
@@ -850,11 +893,24 @@ class Resume104Client:
                 options = self._data(
                     await self.transport.get_json("/profile/ajax/options")
                 )
+            project_records(before)
+            video = (
+                extract_project_video_upload(changes)
+                if action in ("create", "update")
+                else None
+            )
+            uploaded_video: tuple[str, str] | None = None
+            if video is not None:
+                # Dry-run validate all non-S3 constraints before uploading bytes.
+                project_operation_body(
+                    before, action, changes=changes, position=position,
+                    options=options, uploaded_video=("__validate__", video["ext"]),
+                )
+                uploaded_video = await self._upload_project_video(version, video)
             body = project_operation_body(
                 before, action, changes=changes, position=position,
-                options=options,
+                options=options, uploaded_video=uploaded_video,
             )
-            project_records(before)
             method = {"create": "POST", "update": "PUT", "delete": "DELETE"}[action]
             await self.transport.request(
                 method,
