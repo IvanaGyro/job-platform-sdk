@@ -1274,6 +1274,74 @@ class NovemberReviewRegressionsTests(unittest.TestCase):
         delete_body = layout_operation_body(after, "delete", slot=1)
         self.assertEqual(delete_body["blockValueList"]["custom"]["custom"]["sort"], [1])
 
+    def test_project_metadata_only_update_verifies_retained_media_metadata(self):
+        from job_platforms.providers.tw104.project_records import (
+            project_operation_body, verify_project_operation,
+        )
+
+        before = {
+            "resumeTimestamp": 200,
+            "project": {
+                "formData": {
+                    "themeChoose": {"selectedTheme": {"value": 1}},
+                    "projects": [{
+                        "sort": 1,
+                        "name": "Alpha",
+                        "duration": {
+                            "startYear": "2024", "startMonth": 1,
+                            "endYear": "", "endMonth": "",
+                        },
+                        "isInProgress": True,
+                        "introduction": "desc",
+                        "url": "",
+                        "img": {
+                            "type": 1,
+                            "fileId": "$$:v1:old-tok",
+                            "url": "/profile/images/old.png",
+                            "thumbnailStatus": 1,
+                            "thumbnailUrl": "https://cdn.example/old.png",
+                        },
+                    }],
+                }
+            },
+        }
+        body = project_operation_body(
+            before, "update", position=1, changes={"name": "Alpha v2"},
+        )
+
+        # Rotating signed tokens with preserved stable metadata should pass.
+        after_rotated = deepcopy(before)
+        after_rotated["resumeTimestamp"] = 201
+        row_rot = after_rotated["project"]["formData"]["projects"][0]
+        row_rot["name"] = "Alpha v2"
+        row_rot["img"]["fileId"] = "$$:v1:new-tok"
+        row_rot["img"]["url"] = "/profile/images/new.png"
+        row_rot["img"]["thumbnailUrl"] = "https://cdn.example/new.png"
+        self.assertTrue(verify_project_operation(
+            before, after_rotated, "update", body=body, position=1,
+        ))
+
+        # Clearing thumbnailStatus during a metadata-only update must fail.
+        after_cleared_thumb = deepcopy(after_rotated)
+        after_cleared_thumb["project"]["formData"]["projects"][0]["img"]["thumbnailStatus"] = ""
+        self.assertFalse(verify_project_operation(
+            before, after_cleared_thumb, "update", body=body, position=1,
+        ))
+
+        # Changing a nonrotating fileId during a metadata-only update must fail.
+        before_nonrot = deepcopy(before)
+        before_nonrot["project"]["formData"]["projects"][0]["img"]["fileId"] = "stable-id-1"
+        body_nonrot = project_operation_body(
+            before_nonrot, "update", position=1, changes={"name": "Alpha v2"},
+        )
+        after_nonrot_changed = deepcopy(before_nonrot)
+        after_nonrot_changed["resumeTimestamp"] = 201
+        after_nonrot_changed["project"]["formData"]["projects"][0]["name"] = "Alpha v2"
+        after_nonrot_changed["project"]["formData"]["projects"][0]["img"]["fileId"] = "stable-id-2"
+        self.assertFalse(verify_project_operation(
+            before_nonrot, after_nonrot_changed, "update", body=body_nonrot, position=1,
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

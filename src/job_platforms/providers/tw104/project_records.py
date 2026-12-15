@@ -484,6 +484,15 @@ def verify_project_operation(
         if any(_normalize_sibling(old_map[i]) != _normalize_sibling(new_map[i])
                for i in old_map if i != position):
             return False
+        expected = body["blockValueList"]["project"]["projects"][0]
+        expected_file = expected["file"]
+        if (
+            expected_file.get("type") in (1, 2)
+            and not expected_file.get("content")
+            and _normalize_sibling(old_map[position])["img"]
+                != _normalize_sibling(new_map[position])["img"]
+        ):
+            return False
         if is_project_same_type_media_replacement(
             before, action, body=body, position=position,
         ):
@@ -495,7 +504,7 @@ def verify_project_operation(
                 return False
         return _row_matches_expected(
             new_map[position],
-            body["blockValueList"]["project"]["projects"][0],
+            expected,
             include_sort=True,
         )
     if action == "delete":
