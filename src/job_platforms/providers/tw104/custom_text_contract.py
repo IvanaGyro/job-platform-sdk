@@ -222,13 +222,15 @@ def verify_custom_text_mutation(
     body: dict,
 ) -> bool:
     """Verify TEXT fields and preservation of all other CUSTOM slots."""
+    from .patch_verification import stable_block_equal
+
     number=_slot(slot)
     target=f"custom{number}"
     slots={f"custom{n}" for n in range(1,7)}
     old_set={k for k in before if k in slots}
     new_set={k for k in after if k in slots}
     for k in old_set | new_set:
-        if k != target and before.get(k) != after.get(k):
+        if k != target and not stable_block_equal(before, after, k):
             return False
     if action=="delete":
         return target in old_set and target not in new_set

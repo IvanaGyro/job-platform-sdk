@@ -221,6 +221,18 @@ async def apply_native_batch(client, resume_id: str | int, steps: list[dict], *,
                         "104 batch target section changed after step verification"
                     )
             previous = after
+        except PartialWriteError as exc:
+            nested_verified = [
+                f"{label}:{sec}" for sec in exc.verified_sections
+            ]
+            nested_failed = (
+                f"{label}:{exc.failed_section}"
+                if exc.failed_section
+                else label
+            )
+            raise PartialWriteError(
+                [*completed, *nested_verified], nested_failed,
+            ) from None
         except Exception:
             if completed:
                 failed = f"{label}:post-check" if completed[-1] == label else label

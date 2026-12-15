@@ -161,6 +161,8 @@ def verify_layout_mutation(
     before: dict, after: dict, action: str, *, slot: int, body: dict,
 ) -> bool:
     """Verify target, its entire no-media content and untouched sibling slots."""
+    from .patch_verification import stable_block_equal
+
     number = _slot(slot)
     target = f"custom{number}"
     if not isinstance(before, dict) or not isinstance(after, dict):
@@ -168,7 +170,7 @@ def verify_layout_mutation(
     slots = {f"custom{i}" for i in range(1, 7)}
     old_set = set(before) & slots
     new_set = set(after) & slots
-    if any(before.get(k) != after.get(k) for k in old_set | new_set if k != target):
+    if any(not stable_block_equal(before, after, k) for k in old_set | new_set if k != target):
         return False
     if action == "delete":
         return target in old_set and target not in new_set

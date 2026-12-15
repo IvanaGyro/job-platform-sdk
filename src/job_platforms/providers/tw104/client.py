@@ -937,6 +937,17 @@ class Resume104Client:
                     options=options, uploaded_video=("__validate__", video["ext"]),
                 )
                 uploaded_video = await self._upload_project_video(version, video)
+                # Recheck revision after S3 upload so intervening external edits
+                # are never overwritten using the pre-upload snapshot.
+                refreshed = await self.get_resume(version)
+                if (
+                    not revision_matches(refreshed, expected_timestamp)
+                    or not stable_block_equal(before, refreshed, "project")
+                ):
+                    raise ConflictError(
+                        "104 resume changed during project video upload"
+                    )
+                before = refreshed
             body = project_operation_body(
                 before, action, changes=changes, position=position,
                 options=options, uploaded_video=uploaded_video,

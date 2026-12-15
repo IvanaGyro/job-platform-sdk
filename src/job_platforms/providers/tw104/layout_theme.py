@@ -110,6 +110,11 @@ def theme_body(document: dict, options: dict, section: str, selected_theme: int)
 
 
 def verify_theme_write(before: dict, after: dict, section: str, selected_theme: int) -> bool:
+    from .patch_verification import (
+        _normalize_rotating_project_block,
+        stable_block_equal,
+    )
+
     if native_theme(after, section) != selected_theme:
         return False
     old = deepcopy(before[section])
@@ -121,25 +126,23 @@ def verify_theme_write(before: dict, after: dict, section: str, selected_theme: 
         )
         if not _same_portfolio_ignoring_file_access_tokens(old, new):
             return False
+    elif section == "project":
+        old["formData"]["themeChoose"]["selectedTheme"] = deepcopy(
+            new["formData"]["themeChoose"]["selectedTheme"]
+        )
+        if _normalize_rotating_project_block(old) != _normalize_rotating_project_block(new):
+            return False
     else:
         for block in (old, new):
             del block["formData"]["themeChoose"]["selectedTheme"]
         if old != new:
             return False
-    # Keep unrelated editable blocks equal. A real no-op double GET showed
-    # FILE-only opaque access token and signed URL rotation in PORTFOLIO.
-    # Treat only that narrow case as equivalent; never ignore LINK URLs or
-    # a change to names, sort order, visibility or non-portfolio sections.
+    # Keep unrelated editable blocks equal, reusing the narrowly scoped
+    # rotating signed-token exemptions (PORTFOLIO FILE, PROJECT image/video,
+    # CUSTOM image) while keeping LINK URLs and all stable metadata strict.
     for name in THEME_OPTION_KEYS:
         if name == section:
             continue
-        if (name in before) != (name in after):
+        if not stable_block_equal(before, after, name):
             return False
-        if name not in before:
-            continue
-        if before[name] != after[name]:
-            if name != "portfolio" or not _same_portfolio_ignoring_file_access_tokens(
-                before[name], after[name]
-            ):
-                return False
     return True

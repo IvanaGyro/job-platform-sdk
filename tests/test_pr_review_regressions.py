@@ -913,6 +913,239 @@ class NovemberReviewRegressionsTests(unittest.TestCase):
         self.assertEqual(result["verified_steps"], ["1:project.create", "2:project.delete"])
         self.assertEqual(transport.doc["sidebar"], [{"id": "bio"}])
 
+    def test_project_sort_resolves_descending_native_sort_ids(self):
+        from job_platforms.providers.tw104.record_sort import verify_sort
+
+        def _row(sort, name):
+            return {
+                "sort": sort, "name": name,
+                "duration": {"startYear": "2024", "startMonth": "1", "endYear": "2024", "endMonth": "6"},
+                "isInProgress": False, "introduction": "<p>x</p>", "url": "",
+                "img": {"type": 0},
+            }
+
+        theme = {"selectedTheme": {"value": 1, "text": "Classic"}}
+        before = {"project": {"formData": {
+            "themeChoose": theme,
+            "projects": [_row(3, "C"), _row(2, "B"), _row(1, "A")],
+        }}}
+        # Native 1<->2 swap swaps A(1) and B(2), leaving C(3) in place.
+        after_correct = {"project": {"formData": {
+            "themeChoose": theme,
+            "projects": [_row(3, "C"), _row(2, "A"), _row(1, "B")],
+        }}}
+        after_wrong = {"project": {"formData": {
+            "themeChoose": theme,
+            "projects": [_row(3, "B"), _row(2, "C"), _row(1, "A")],
+        }}}
+        self.assertTrue(verify_sort(before, after_correct, "project", 1, 2))
+        self.assertFalse(verify_sort(before, after_wrong, "project", 1, 2))
+
+    def test_theme_verification_normalizes_rotating_project_media_tokens(self):
+        from copy import deepcopy
+        from job_platforms.providers.tw104.layout_theme import verify_theme_write
+
+        before = {
+            "skill": {"formData": {
+                "skills": [{"sort": 1, "name": "Python", "desc": "ok"}],
+                "themeChoose": {"selectedTheme": {"value": 1, "text": "T1"}},
+            }},
+            "project": {"formData": {
+                "themeChoose": {"selectedTheme": {"value": 1, "text": "P1"}},
+                "projects": [
+                    {
+                        "sort": 1, "name": "Img", "introduction": "<p>a</p>",
+                        "duration": {"startYear": "2024", "startMonth": "1", "endYear": "2024", "endMonth": "6"},
+                        "isInProgress": False, "url": "",
+                        "img": {
+                            "type": 1, "fileId": "$$:v1:old-tok",
+                            "url": "/profile/images/old", "thumbnailUrl": "https://cdn.example/old.png",
+                        },
+                    },
+                    {
+                        "sort": 2, "name": "Link", "introduction": "<p>b</p>",
+                        "duration": {"startYear": "2024", "startMonth": "1", "endYear": "2024", "endMonth": "6"},
+                        "isInProgress": False, "url": "",
+                        "img": {"type": 3, "url": "https://youtu.be/keep"},
+                    },
+                ],
+            }},
+        }
+        after_skill = deepcopy(before)
+        after_skill["skill"]["formData"]["themeChoose"]["selectedTheme"] = {"value": 2, "text": "T2"}
+        after_skill["project"]["formData"]["projects"][0]["img"].update({
+            "fileId": "$$:v1:new-tok", "url": "/profile/images/new",
+            "thumbnailUrl": "https://cdn.example/new.png",
+        })
+        self.assertTrue(verify_theme_write(before, after_skill, "skill", 2))
+
+        after_project = deepcopy(before)
+        after_project["project"]["formData"]["themeChoose"]["selectedTheme"] = {"value": 2, "text": "P2"}
+        after_project["project"]["formData"]["projects"][0]["img"].update({
+            "fileId": "$$:v1:new-tok-2", "url": "/profile/images/new2",
+            "thumbnailUrl": "https://cdn.example/new2.png",
+        })
+        self.assertTrue(verify_theme_write(before, after_project, "project", 2))
+
+        after_tampered_link = deepcopy(after_skill)
+        after_tampered_link["project"]["formData"]["projects"][1]["img"]["url"] = "https://youtu.be/tampered"
+        self.assertFalse(verify_theme_write(before, after_tampered_link, "skill", 2))
+
+    def test_legacy_custom_verifiers_normalize_image_bearing_siblings(self):
+        from copy import deepcopy
+        from job_platforms.providers.tw104.custom_text_contract import (
+            custom_text_update_body, verify_custom_text_mutation,
+        )
+        from job_platforms.providers.tw104.custom_layout_records import (
+            layout_operation_body, verify_layout_mutation,
+        )
+
+        sibling_img = {
+            "formData": {
+                "themeChoose": {"selectedTheme": {"value": 4, "text": "Image"}},
+                "custom": {
+                    "sort": 2, "name": "Gallery",
+                    "content": [{
+                        "file": [{
+                            "type": 1, "fileId": "$$:v1:old-custom-tok",
+                            "url": "/profile/images/old-custom",
+                        }],
+                    }],
+                },
+            }
+        }
+        text_before = {
+            "custom1": {"formData": {
+                "themeChoose": {"selectedTheme": {"value": 3, "text": "Text"}},
+                "custom": {
+                    "sort": 1, "name": "Old",
+                    "content": [{
+                        "introduction": "<p>old</p>", "url": "", "isInProgress": False,
+                        "duration": {"startYear": "", "startMonth": "", "endYear": "", "endMonth": ""},
+                        "file": [{"type": 0, "fileId": "", "url": ""}],
+                    }],
+                },
+            }},
+            "custom2": deepcopy(sibling_img),
+        }
+        text_body = custom_text_update_body(text_before["custom1"]["formData"], name="New")
+        text_after = deepcopy(text_before)
+        text_after["custom1"]["formData"]["custom"]["name"] = "New"
+        text_after["custom2"]["formData"]["custom"]["content"][0]["file"][0].update({
+            "fileId": "$$:v1:rotated-custom-tok", "url": "/profile/images/rotated-custom",
+        })
+        self.assertTrue(verify_custom_text_mutation(
+            text_before, text_after, "update", slot=1, body=text_body,
+        ))
+        text_tampered = deepcopy(text_after)
+        text_tampered["custom2"]["formData"]["custom"]["name"] = "Tampered"
+        self.assertFalse(verify_custom_text_mutation(
+            text_before, text_tampered, "update", slot=1, body=text_body,
+        ))
+
+        layout_before = {
+            "custom1": {"formData": {
+                "themeChoose": {"selectedTheme": {"value": 1, "text": "Classic"}},
+                "custom": {
+                    "sort": 1, "name": "Old",
+                    "content": [{
+                        "introduction": "<p>old</p>", "url": "", "isInProgress": False,
+                        "duration": {"startYear": "2024", "startMonth": 1, "endYear": "2024", "endMonth": 6},
+                        "file": [{"type": 0, "fileId": "", "url": ""}],
+                    }],
+                },
+            }},
+            "custom2": deepcopy(sibling_img),
+        }
+        layout_body = layout_operation_body(layout_before, "update", slot=1, name="New")
+        layout_after = deepcopy(layout_before)
+        layout_after["custom1"]["formData"]["custom"]["name"] = "New"
+        layout_after["custom2"]["formData"]["custom"]["content"][0]["file"][0].update({
+            "fileId": "$$:v1:rotated-custom-tok-2", "url": "/profile/images/rotated-custom-2",
+        })
+        self.assertTrue(verify_layout_mutation(
+            layout_before, layout_after, "update", slot=1, body=layout_body,
+        ))
+
+    def test_project_video_upload_rechecks_revision_before_final_write(self):
+        from copy import deepcopy
+        from job_platforms.core.errors import ConflictError
+
+        class ConcurrentVideoClient(Resume104Client):
+            def __init__(self):
+                self.doc = {
+                    "resume": {"vno": "synthetic"},
+                    "resumeTimestamp": 300,
+                    "project": {"formData": {
+                        "themeChoose": {"selectedTheme": {"value": 1, "text": "Classic"}},
+                        "projects": [{
+                            "sort": 1, "name": "Original Name",
+                            "duration": {"startYear": "2024", "startMonth": "1", "endYear": "2024", "endMonth": "6"},
+                            "isInProgress": False, "introduction": "<p>desc</p>", "url": "",
+                            "img": {"type": 0},
+                        }],
+                    }},
+                }
+                self.put_calls = 0
+
+                class DummyTransport:
+                    def __init__(self, owner):
+                        self.owner = owner
+                    async def request(self, method, path, *, params=None, json_data=None):
+                        self.owner.put_calls += 1
+                        return {"success": True}
+
+                super().__init__(transport=DummyTransport(self))
+
+            async def get_resume(self, version):
+                return deepcopy(self.doc)
+
+            async def _upload_project_video(self, version, video):
+                # Simulate external edit while S3 upload is in flight.
+                self.doc["resumeTimestamp"] = 301
+                self.doc["project"]["formData"]["projects"][0]["name"] = "External Edit"
+                return ("$$:v1:uploaded-vid", "mp4")
+
+        client = ConcurrentVideoClient()
+        with self.assertRaises(ConflictError):
+            asyncio.run(client.mutate_project(
+                "synthetic", "update", position=1, expected_timestamp=300,
+                changes={"media": {
+                    "type": "video", "filename": "demo.mp4", "ext": "mp4",
+                    "content_base64": "AAAAHGZ0eXBpc29tAAACAGlzb21pc28y",
+                }},
+            ))
+        self.assertEqual(client.put_calls, 0)
+
+    def test_batch_preserves_nested_patch_partial_write_progress(self):
+        from job_platforms.core.patch import EditPlan
+        from test_skill_records import Client as SkillClient
+
+        client = SkillClient()
+
+        async def _plan_edit(version, operations):
+            current = await client.get_resume(version)
+            return EditPlan(version, current["resumeTimestamp"], []), {}
+
+        async def _save_edit(plan):
+            raise PartialWriteError(["bio"], "certificate")
+
+        client.plan_edit = _plan_edit
+        client.save_edit = _save_edit
+        with self.assertRaises(PartialWriteError) as ctx:
+            asyncio.run(client.apply_batch(
+                "synthetic",
+                [
+                    {"type": "record", "section": "skill", "action": "update", "position": 1, "changes": {"desc": "step1"}},
+                    {"type": "patch", "operations": [
+                        {"op": "replace", "path": "/bio/formData/bio/chi", "value": "x"},
+                    ]},
+                ],
+                expected_timestamp=123,
+            ))
+        self.assertEqual(ctx.exception.verified_sections, ["1:skill.update", "2:patch:bio"])
+        self.assertEqual(ctx.exception.failed_section, "2:patch:certificate")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,11 +90,17 @@ def sort_body(
         identities = portfolio_stable_identities(doc)
         if identities[from_position - 1] == identities[to_position - 1]:
             raise UnsupportedWrite("104 PORTFOLIO sort is ambiguous")
-    elif (
-        _without_sort(records[from_position - 1], section=section)
-        == _without_sort(records[to_position - 1], section=section)
-    ):
-        raise UnsupportedWrite("104 sort cannot verify indistinguishable records")
+    else:
+        ordered = (
+            sorted(records, key=lambda r: r["sort"])
+            if section == "project"
+            else records
+        )
+        if (
+            _without_sort(ordered[from_position - 1], section=section)
+            == _without_sort(ordered[to_position - 1], section=section)
+        ):
+            raise UnsupportedWrite("104 sort cannot verify indistinguishable records")
     move = (
         {"from": 2, "to": 1} if section == "referrer"
         else {"from": from_position, "to": to_position}
@@ -132,6 +138,13 @@ def verify_sort(
             actual = [portfolio_comparable_record(r) for r in new_ordered]
         except (UnsupportedWrite, ValueError):
             return False
+    elif section == "project":
+        # Normalize both snapshots to ascending native sort IDs (1..N) so
+        # descending GET payloads resolve from_position/to_position accurately.
+        old_ordered = sorted(old, key=lambda r: r["sort"])
+        new_ordered = sorted(new, key=lambda r: r["sort"])
+        expected = [_without_sort(row, section=section) for row in old_ordered]
+        actual = [_without_sort(row, section=section) for row in new_ordered]
     else:
         expected = [_without_sort(row, section=section) for row in old]
         actual = [_without_sort(row, section=section) for row in new]
