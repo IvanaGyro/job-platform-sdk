@@ -667,9 +667,15 @@ class Resume104Client:
             for attempt in range(4):
                 try:
                     after = await self.get_resume(version)
-                    if verify_certificate_block(
-                        before, after, action, body=body
-                    ) and verify_untouched_blocks(before, after, changed="certificate"):
+                    if (
+                        verify_certificate_block(
+                            before, after, action, body=body
+                        )
+                        and verify_certificate_sidebar_transition(before, after)
+                        and verify_untouched_blocks(
+                            before, after, changed=("certificate", "sidebar"),
+                        )
+                    ):
                         return {
                             "resume_id": version, "section": "certificate",
                             "action": action, "persisted": True,

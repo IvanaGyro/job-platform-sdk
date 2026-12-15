@@ -1146,6 +1146,134 @@ class NovemberReviewRegressionsTests(unittest.TestCase):
         self.assertEqual(ctx.exception.verified_sections, ["1:skill.update", "2:patch:bio"])
         self.assertEqual(ctx.exception.failed_section, "2:patch:certificate")
 
+    def test_certificate_block_allows_valid_sidebar_transition_and_rejects_collateral_sidebar_change(self):
+        from job_platforms.providers.tw104.client import Resume104Client
+
+        class CertSidebarClient(Resume104Client):
+            def __init__(self, doc, *, corrupt_sidebar: bool = False):
+                self.doc = deepcopy(doc)
+                self.corrupt_sidebar = corrupt_sidebar
+
+                class DummyTransport:
+                    def __init__(self, owner):
+                        self.owner = owner
+
+                    async def request(self, method, path, *, params=None, json_data=None):
+                        if method == "PUT":
+                            others = json_data["blockValueList"]["certificate"]["others"]
+                            self.owner.doc["certificate"] = {
+                                "formData": {
+                                    "certificate": {
+                                        "certifications": [],
+                                        "others": others,
+                                    }
+                                }
+                            }
+                            if self.owner.corrupt_sidebar:
+                                self.owner.doc["sidebar"] = [{"id": "certificate"}]
+                            else:
+                                self.owner.doc["sidebar"] = [
+                                    *self.owner.doc["sidebar"],
+                                    {"id": "certificate"},
+                                ]
+                        elif method == "DELETE":
+                            self.owner.doc["certificate"] = {"formData": {}}
+                            self.owner.doc["sidebar"] = [
+                                r for r in self.owner.doc["sidebar"]
+                                if r.get("id") != "certificate"
+                            ]
+                        self.owner.doc["resumeTimestamp"] += 1
+                        return {"success": True}
+
+                super().__init__(transport=DummyTransport(self))
+
+            async def get_resume(self, version):
+                return deepcopy(self.doc)
+
+        base_doc = {
+            "resumeTimestamp": 10,
+            "sidebar": [{"id": "bio"}],
+            "bio": {"formData": {"bio": {"chi": "ok"}}},
+            "certificate": {"formData": {}},
+        }
+        client = CertSidebarClient(base_doc)
+        init_res = asyncio.run(client.mutate_certificate_block(
+            "synthetic", "initialize", expected_timestamp=10, others="AWS SAA",
+        ))
+        self.assertTrue(init_res["verified"])
+        self.assertEqual(client.doc["sidebar"], [{"id": "bio"}, {"id": "certificate"}])
+
+        clear_res = asyncio.run(client.mutate_certificate_block(
+            "synthetic", "clear", expected_timestamp=11,
+        ))
+        self.assertTrue(clear_res["verified"])
+        self.assertEqual(client.doc["sidebar"], [{"id": "bio"}])
+
+        corrupt_client = CertSidebarClient(base_doc, corrupt_sidebar=True)
+        with self.assertRaises(VerificationError):
+            asyncio.run(corrupt_client.mutate_certificate_block(
+                "synthetic", "initialize", expected_timestamp=10, others="AWS SAA",
+            ))
+
+    def test_legacy_layout_parser_accepts_native_month_selector_and_progress_list(self):
+        from job_platforms.providers.tw104.custom_layout_records import (
+            layout_form, layout_operation_body, verify_layout_mutation,
+        )
+
+        before = {"resumeTimestamp": 100}
+        content = {
+            "duration": {
+                "startYear": "2025", "startMonth": 2,
+                "endYear": "", "endMonth": 0,
+            },
+            "isInProgress": True,
+            "introduction_html": "<p>Demo</p>",
+            "url": "",
+            "media": {"type": 0},
+        }
+        body = layout_operation_body(
+            before, "create", slot=1, theme=1, name="Classic Slot",
+            content=content,
+            options={"optionsCustomTheme": [{"value": 1}]},
+        )
+        after = {
+            "resumeTimestamp": 101,
+            "custom1": {
+                "formData": {
+                    "custom": {
+                        "name": "Classic Slot",
+                        "sort": 1,
+                        "content": [{
+                            "duration": {
+                                "startYear": "2025",
+                                "startMonth": {"text": 2, "value": 2},
+                                "endYear": "",
+                                "endMonth": {},
+                                "index": -1,
+                                "durationGroup": {},
+                            },
+                            "isInProgress": ["1"],
+                            "introduction": "<p>Demo</p>",
+                            "url": "",
+                            "file": [{"type": 0, "url": "", "fileId": ""}],
+                        }],
+                    },
+                    "themeChoose": {"selectedTheme": {"value": 1}},
+                }
+            },
+        }
+        parsed = layout_form(after, slot=1)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["content"]["duration"]["startMonth"], 2)
+        self.assertEqual(parsed["content"]["duration"]["endMonth"], 0)
+        self.assertTrue(parsed["content"]["isInProgress"])
+        self.assertTrue(verify_layout_mutation(before, after, "create", slot=1, body=body))
+
+        update_body = layout_operation_body(after, "update", slot=1, name="Renamed")
+        self.assertEqual(update_body["blockValueList"]["custom"]["custom"]["name"], "Renamed")
+        delete_body = layout_operation_body(after, "delete", slot=1)
+        self.assertEqual(delete_body["blockValueList"]["custom"]["custom"]["sort"], [1])
+
 
 if __name__ == "__main__":
     unittest.main()

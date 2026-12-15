@@ -11,9 +11,10 @@ from copy import deepcopy
 from typing import Any
 
 from job_platforms.core.errors import UnsupportedWrite
+from .custom_rich_records import _parse_duration, _parse_progress
 from .custom_text_contract import _slot, custom_delete_body
 from .custom_themes import (
-    _safe_text, _safe_html, _url, _duration, custom_theme_create_body,
+    _safe_text, _safe_html, _url, custom_theme_create_body,
 )
 
 LAYOUT_THEMES = {1: "CLASSIC", 2: "BANNER"}
@@ -21,7 +22,6 @@ _FILE_EMPTY = frozenset({
     "content", "ext", "url", "src", "fileId", "thumbnailStatus",
     "thumbnailUrl", "thumbnailFileId",
 })
-_DATE_KEYS = frozenset({"startYear", "startMonth", "endYear", "endMonth"})
 
 
 def _native_content(row: Any) -> dict:
@@ -37,41 +37,8 @@ def _native_content(row: Any) -> dict:
             or set(entry) - _FILE_EMPTY - {"type"}
             or any(v not in (None, "") for k, v in entry.items() if k != "type")):
         raise UnsupportedWrite("104 CUSTOM layout has protected media metadata")
-    raw_progress = row["isInProgress"]
-    if type(raw_progress) is bool:
-        running = raw_progress
-    elif type(raw_progress) is int and raw_progress in (0, 1):
-        running = bool(raw_progress)
-    elif raw_progress == []:
-        running = False
-    else:
-        raise UnsupportedWrite("104 CUSTOM layout progress value unsupported")
-    duration = row["duration"]
-    if (not isinstance(duration, dict) or not _DATE_KEYS <= duration.keys()
-            or set(duration) - _DATE_KEYS - {"index", "durationGroup"}
-            or duration.get("index", -1) not in (-1, None)
-            or duration.get("durationGroup", {}) not in ({}, None)):
-        raise UnsupportedWrite("104 CUSTOM layout date metadata unsupported")
-    clean = {}
-    for field in ("startYear", "endYear"):
-        val = duration[field]
-        if val in ({}, None):
-            val = ""
-        if type(val) is not str:
-            raise UnsupportedWrite("104 CUSTOM layout year unsupported")
-        clean[field] = val
-    for field in ("startMonth", "endMonth"):
-        val = duration[field]
-        if val in ("", {}, None):
-            val = 0
-        if type(val) is not int or not 0 <= val <= 12:
-            raise UnsupportedWrite("104 CUSTOM layout month unsupported")
-        clean[field] = val
-    _duration(clean, running)
-    if running and (clean["endYear"] or clean["endMonth"]):
-        # The outgoing encoder drops end dates for ongoing records. An
-        # un-cleared GET must not falsely verify a successful update.
-        raise UnsupportedWrite("104 CUSTOM ongoing layout retains unexpected end date")
+    running = _parse_progress(row["isInProgress"])
+    clean = _parse_duration(row["duration"], running)
     return {
         "duration": clean, "isInProgress": running,
         "introduction_html": _safe_html(row["introduction"]),
