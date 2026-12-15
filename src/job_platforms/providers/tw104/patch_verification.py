@@ -47,6 +47,24 @@ def _normalize_rotating_custom_block(block: Any) -> Any:
     return copy
 
 
+def normalize_rotating_project_row(row: Any) -> Any:
+    """Mask only rotating 104 signed tokens on type=1/2 PROJECT media; keep LINK strict."""
+    if not isinstance(row, dict):
+        return row
+    copy = deepcopy(row)
+    img = copy.get("img")
+    if isinstance(img, dict) and img.get("type") in (1, 2):
+        if isinstance(img.get("fileId"), str) and img["fileId"].startswith("$$:v1:"):
+            img["fileId"] = "<rotating-token>"
+        if isinstance(img.get("url"), str) and (
+            img["url"].startswith("/profile/images/") or img["url"].startswith("https://")
+        ):
+            img["url"] = "<rotating-url>"
+        if isinstance(img.get("thumbnailUrl"), str) and img["thumbnailUrl"]:
+            img["thumbnailUrl"] = "<rotating-thumb>"
+    return copy
+
+
 def _normalize_rotating_project_block(block: Any) -> Any:
     """Mask only rotating 104 signed tokens on type=1/2 PROJECT media; keep LINK strict."""
     if not isinstance(block, dict):
@@ -55,19 +73,7 @@ def _normalize_rotating_project_block(block: Any) -> Any:
     form = copy.get("formData")
     if not isinstance(form, dict) or not isinstance(form.get("projects"), list):
         return copy
-    for row in form["projects"]:
-        if not isinstance(row, dict):
-            continue
-        img = row.get("img")
-        if isinstance(img, dict) and img.get("type") in (1, 2):
-            if isinstance(img.get("fileId"), str) and img["fileId"].startswith("$$:v1:"):
-                img["fileId"] = "<rotating-token>"
-            if isinstance(img.get("url"), str) and (
-                img["url"].startswith("/profile/images/") or img["url"].startswith("https://")
-            ):
-                img["url"] = "<rotating-url>"
-            if isinstance(img.get("thumbnailUrl"), str) and img["thumbnailUrl"]:
-                img["thumbnailUrl"] = "<rotating-thumb>"
+    form["projects"] = [normalize_rotating_project_row(row) for row in form["projects"]]
     return copy
 
 

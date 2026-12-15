@@ -1252,9 +1252,17 @@ class Resume104Client:
             for attempt in range(4):
                 try:
                     after=await self.get_resume(version)
-                    if verify_custom_text_mutation(
-                        before,after,action,slot=slot,body=body
-                    ) and verify_untouched_blocks(before, after, changed=f"custom{slot}"):
+                    if (
+                        verify_custom_text_mutation(
+                            before,after,action,slot=slot,body=body
+                        )
+                        and verify_optional_block_sidebar_transition(
+                            before, after, f"custom{slot}"
+                        )
+                        and verify_untouched_blocks(
+                            before, after, changed=(f"custom{slot}", "sidebar")
+                        )
+                    ):
                         return {
                             "resume_id":version,"section":f"custom{slot}",
                             "action":action,"persisted":True,"verified":True,
@@ -1317,8 +1325,14 @@ class Resume104Client:
                     raise VerificationError(
                         "104 CUSTOM layout submitted; read-back unavailable"
                     ) from None
-                if matched and verify_untouched_blocks(
-                    before, after, changed=f"custom{slot}",
+                if (
+                    matched
+                    and verify_optional_block_sidebar_transition(
+                        before, after, f"custom{slot}"
+                    )
+                    and verify_untouched_blocks(
+                        before, after, changed=(f"custom{slot}", "sidebar"),
+                    )
                 ):
                     current_theme = (
                         theme if action == "create" else

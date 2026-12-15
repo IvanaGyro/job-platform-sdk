@@ -678,6 +678,241 @@ class NovemberReviewRegressionsTests(unittest.TestCase):
         self.assertEqual(payload["failed_section"], "certificate")
         self.assertIn("inspect before retrying", payload["message"].lower())
 
+    def test_legacy_custom_text_and_layout_allow_expected_sidebar_toggle(self):
+        from copy import deepcopy
+
+        class CustomSidebarTransport:
+            def __init__(self):
+                self.doc = {
+                    "resume": {"vno": "synthetic"},
+                    "resumeTimestamp": 100,
+                    "bio": {"formData": {"bio": {"chi": "keep", "eng": ""}}},
+                    "sidebar": [{"id": "bio"}],
+                }
+                self.corrupt_sidebar = False
+
+            async def get_json(self, path, *, params=None):
+                if path == "/profile/ajax/options":
+                    return {"data": {"optionsCustomTheme": [
+                        {"value": 1, "text": "Classic"},
+                        {"value": 2, "text": "Banner"},
+                        {"value": 3, "text": "Text"},
+                    ]}}
+                return {"data": deepcopy(self.doc)}
+
+            async def request(self, method, path, *, params=None, json_data=None):
+                payload = json_data["blockValueList"]["custom"]
+                raw_sort = payload["custom"]["sort"]
+                slot_num = raw_sort[0] if isinstance(raw_sort, list) else raw_sort
+                slot_key = f"custom{slot_num}"
+                self.doc["resumeTimestamp"] += 1
+                if method == "POST":
+                    form = deepcopy(payload)
+                    theme_val = form["themeChoose"]["selectedTheme"]
+                    if isinstance(theme_val, int):
+                        form["themeChoose"]["selectedTheme"] = {
+                            "value": theme_val,
+                            "text": {1: "Classic", 2: "Banner", 3: "Text"}[theme_val],
+                        }
+                    self.doc[slot_key] = {"formData": form}
+                    if self.corrupt_sidebar:
+                        self.doc["sidebar"] = [{"id": slot_key}]
+                    else:
+                        self.doc["sidebar"].append({"id": slot_key})
+                elif method == "DELETE":
+                    self.doc.pop(slot_key, None)
+                    self.doc["sidebar"] = [
+                        row for row in self.doc["sidebar"] if row["id"] != slot_key
+                    ]
+                return {"success": True}
+
+        transport = CustomSidebarTransport()
+        client = Resume104Client(transport=transport)
+
+        created_text = asyncio.run(client.mutate_custom_text(
+            "synthetic", "create", slot=1, expected_timestamp=100,
+            name="Notes", introduction_html="<p>hello</p>",
+        ))
+        self.assertTrue(created_text["verified"])
+        self.assertEqual(transport.doc["sidebar"], [{"id": "bio"}, {"id": "custom1"}])
+
+        deleted_text = asyncio.run(client.mutate_custom_text(
+            "synthetic", "delete", slot=1, expected_timestamp=101,
+        ))
+        self.assertTrue(deleted_text["verified"])
+        self.assertEqual(transport.doc["sidebar"], [{"id": "bio"}])
+
+        created_layout = asyncio.run(client.mutate_custom_layout(
+            "synthetic", "create", slot=2, expected_timestamp=102,
+            theme=1, name="Showcase",
+            content={
+                "duration": {
+                    "startYear": "2024", "startMonth": 1,
+                    "endYear": "2024", "endMonth": 6,
+                },
+                "isInProgress": False,
+                "introduction_html": "<p>desc</p>",
+                "url": "",
+                "media": {"type": 0},
+            },
+        ))
+        self.assertTrue(created_layout["verified"])
+        self.assertEqual(transport.doc["sidebar"], [{"id": "bio"}, {"id": "custom2"}])
+
+        deleted_layout = asyncio.run(client.mutate_custom_layout(
+            "synthetic", "delete", slot=2, expected_timestamp=103,
+        ))
+        self.assertTrue(deleted_layout["verified"])
+        self.assertEqual(transport.doc["sidebar"], [{"id": "bio"}])
+
+        transport.corrupt_sidebar = True
+        with self.assertRaises(VerificationError):
+            asyncio.run(client.mutate_custom_text(
+                "synthetic", "create", slot=3, expected_timestamp=104,
+                name="Bad", introduction_html="<p>bad</p>",
+            ))
+
+    def test_project_sort_normalizes_rotating_media_tokens_but_keeps_links_strict(self):
+        from copy import deepcopy
+        from job_platforms.providers.tw104.record_sort import verify_sort
+
+        def _proj_row(sort, name, img):
+            return {
+                "sort": sort,
+                "name": name,
+                "duration": {"startYear": "2024", "startMonth": "1", "endYear": "2024", "endMonth": "6"},
+                "isInProgress": False,
+                "introduction": "<p>desc</p>",
+                "url": "",
+                "img": img,
+            }
+
+        theme = {"selectedTheme": {"value": 1, "text": "Classic"}}
+        before = {
+            "project": {"formData": {
+                "themeChoose": theme,
+                "projects": [
+                    _proj_row(1, "Image Project", {
+                        "type": 1, "fileId": "$$:v1:img-tok-1",
+                        "url": "/profile/images/old-img",
+                        "thumbnailUrl": "https://cdn.example/old-thumb.png",
+                        "fileName": "cover.png",
+                    }),
+                    _proj_row(2, "Video Project", {
+                        "type": 2, "fileId": "$$:v1:vid-tok-1",
+                        "url": "https://ori.doc.104.com.tw/old-signed-vid.mp4",
+                        "thumbnailUrl": "https://cdn.example/old-vthumb.png",
+                        "fileName": "demo.mp4",
+                    }),
+                ],
+            }},
+        }
+        after = deepcopy(before)
+        after["project"]["formData"]["projects"] = [
+            _proj_row(1, "Video Project", {
+                "type": 2, "fileId": "$$:v1:vid-tok-ROTATED",
+                "url": "https://ori.doc.104.com.tw/new-signed-vid.mp4",
+                "thumbnailUrl": "https://cdn.example/new-vthumb.png",
+                "fileName": "demo.mp4",
+            }),
+            _proj_row(2, "Image Project", {
+                "type": 1, "fileId": "$$:v1:img-tok-ROTATED",
+                "url": "/profile/images/new-img",
+                "thumbnailUrl": "https://cdn.example/new-thumb.png",
+                "fileName": "cover.png",
+            }),
+        ]
+        self.assertTrue(verify_sort(before, after, "project", 1, 2))
+
+        link_before = {
+            "project": {"formData": {
+                "themeChoose": theme,
+                "projects": [
+                    _proj_row(1, "Link A", {"type": 3, "url": "https://youtu.be/aaa"}),
+                    _proj_row(2, "Link B", {"type": 3, "url": "https://youtu.be/bbb"}),
+                ],
+            }},
+        }
+        link_after = {
+            "project": {"formData": {
+                "themeChoose": theme,
+                "projects": [
+                    _proj_row(1, "Link B", {"type": 3, "url": "https://youtu.be/TAMPERED"}),
+                    _proj_row(2, "Link A", {"type": 3, "url": "https://youtu.be/aaa"}),
+                ],
+            }},
+        }
+        self.assertFalse(verify_sort(link_before, link_after, "project", 1, 2))
+
+    def test_batch_allows_validated_project_sidebar_toggle_and_blocks_damage(self):
+        from copy import deepcopy
+
+        class ProjectBatchTransport:
+            def __init__(self):
+                self.doc = {
+                    "resume": {"vno": "synthetic"},
+                    "resumeTimestamp": 200,
+                    "bio": {"formData": {"bio": {"chi": "keep", "eng": ""}}},
+                    "project": {"formData": {}},
+                    "sidebar": [{"id": "bio"}],
+                }
+
+            async def get_json(self, path, *, params=None):
+                if path == "/profile/ajax/options":
+                    return {"data": {"optionsProjectTheme": [
+                        {"value": 1, "text": "Classic"},
+                    ]}}
+                return {"data": deepcopy(self.doc)}
+
+            async def request(self, method, path, *, params=None, json_data=None):
+                self.doc["resumeTimestamp"] += 1
+                if method == "POST":
+                    rec = deepcopy(json_data["blockValueList"]["project"]["projects"][0])
+                    rec.pop("file", None)
+                    rec["sort"] = 1
+                    rec["img"] = {"type": 0}
+                    self.doc["project"]["formData"] = {
+                        "projects": [rec],
+                        "themeChoose": {"selectedTheme": {"value": 1, "text": "Classic"}},
+                    }
+                    if not any(r.get("id") == "project" for r in self.doc["sidebar"]):
+                        self.doc["sidebar"].append({"id": "project"})
+                elif method == "DELETE":
+                    self.doc["project"]["formData"] = {}
+                    self.doc["sidebar"] = [
+                        r for r in self.doc["sidebar"] if r.get("id") != "project"
+                    ]
+                return {"success": True}
+
+        transport = ProjectBatchTransport()
+        client = Resume104Client(transport=transport)
+        result = asyncio.run(client.apply_batch(
+            "synthetic",
+            [
+                {
+                    "type": "record", "section": "project", "action": "create",
+                    "changes": {
+                        "name": "First Project",
+                        "introduction": "<p>Built something</p>",
+                        "duration": {
+                            "startYear": "2024", "startMonth": "1",
+                            "endYear": "2024", "endMonth": "6",
+                        },
+                        "isInProgress": False,
+                        "url": "",
+                    },
+                },
+                {
+                    "type": "record", "section": "project", "action": "delete",
+                    "position": 1,
+                },
+            ],
+            expected_timestamp=200,
+        ))
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["verified_steps"], ["1:project.create", "2:project.delete"])
+        self.assertEqual(transport.doc["sidebar"], [{"id": "bio"}])
+
 
 if __name__ == "__main__":
     unittest.main()

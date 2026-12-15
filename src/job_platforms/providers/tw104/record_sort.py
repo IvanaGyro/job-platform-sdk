@@ -18,6 +18,7 @@ from job_platforms.core.errors import UnsupportedWrite
 
 from .education_records import education_list
 from .language_records import KINDS, language_lists
+from .patch_verification import normalize_rotating_project_row
 from .project_records import project_records
 from .portfolio_records import (
     portfolio_comparable_record,
@@ -59,8 +60,11 @@ def _records(doc: dict, section: str, kind: str | None) -> list:
     raise UnsupportedWrite("104 sortable section not source-mapped")
 
 
-def _without_sort(row: dict) -> dict:
-    return {key: deepcopy(value) for key, value in row.items() if key != "sort"}
+def _without_sort(row: dict, *, section: str | None = None) -> dict:
+    cleaned = {key: deepcopy(value) for key, value in row.items() if key != "sort"}
+    if section == "project":
+        return normalize_rotating_project_row(cleaned)
+    return cleaned
 
 
 def sort_body(
@@ -86,7 +90,10 @@ def sort_body(
         identities = portfolio_stable_identities(doc)
         if identities[from_position - 1] == identities[to_position - 1]:
             raise UnsupportedWrite("104 PORTFOLIO sort is ambiguous")
-    elif _without_sort(records[from_position - 1]) == _without_sort(records[to_position - 1]):
+    elif (
+        _without_sort(records[from_position - 1], section=section)
+        == _without_sort(records[to_position - 1], section=section)
+    ):
         raise UnsupportedWrite("104 sort cannot verify indistinguishable records")
     move = (
         {"from": 2, "to": 1} if section == "referrer"
@@ -126,8 +133,8 @@ def verify_sort(
         except (UnsupportedWrite, ValueError):
             return False
     else:
-        expected = [_without_sort(row) for row in old]
-        actual = [_without_sort(row) for row in new]
+        expected = [_without_sort(row, section=section) for row in old]
+        actual = [_without_sort(row, section=section) for row in new]
     if section == "portfolio":
         # A real 104 GET after 1->3 in a 3-item portfolio displayed
         # [B,C,A], not [C,B,A]. This is an insertion move.

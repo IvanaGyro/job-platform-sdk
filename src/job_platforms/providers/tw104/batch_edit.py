@@ -14,7 +14,10 @@ from job_platforms.core.patch import JsonPatchOperation
 from .layout_theme import THEME_OPTION_KEYS
 from .record_sort import SORTABLE
 from .patch_verification import (
-    PRESERVE_BLOCKS, stable_block_equal, verify_untouched_blocks,
+    PRESERVE_BLOCKS,
+    stable_block_equal,
+    verify_optional_block_sidebar_transition,
+    verify_untouched_blocks,
 )
 from .revision_guard import require_revision_match
 from .writers import checked_write_paths, changed_sections
@@ -193,6 +196,14 @@ async def apply_native_batch(client, resume_id: str | int, steps: list[dict], *,
                 touched = tuple(changed_sections(checked_write_paths([
                     JsonPatchOperation.from_dict(op) for op in step["operations"]
                 ])))
+            elif step["type"] == "record" and step["section"] == "project":
+                if not verify_optional_block_sidebar_transition(
+                    previous, after, "project",
+                ):
+                    raise VerificationError(
+                        "104 batch post-step sidebar changed unexpectedly"
+                    )
+                touched = ("project", "sidebar")
             else:
                 touched = step["section"]
             if not verify_untouched_blocks(previous, after, changed=touched):
