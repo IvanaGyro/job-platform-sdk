@@ -38,7 +38,7 @@ def _text(value: Any, field: str, max_chars: int, *, required: bool = False) -> 
 
 
 def _month(value: Any) -> str | int | None:
-    if value is None or value == "":
+    if value is None or value == "" or value == {}:
         return ""
     if isinstance(value, dict):
         if "value" not in value:

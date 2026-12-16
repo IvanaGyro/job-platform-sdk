@@ -904,3 +904,15 @@ The official read-only convert-status BFF route is now
 source-mapped through SDK, CLI and HTTP; a live probe
 failed authentication before the request, so conversion
 status/preview is **not** real verified.
+
+## 2026-12-16 Live Verification Addendum (Dual Independent Sessions)
+
+All live writes below were executed against the authorized disposable test resume (or a temporary disposable duplicate resume deleted immediately afterward), verified through an independent read-only HTTP session (`allow_writes=False`), and confirmed 100% restored against baseline backup:
+
+- **LANGUAGE**: `FOREIGN` create/delete, plus **P1-01** non-destructive 2-step type change (`CREATE` → verify → `DELETE` → verify) — **PASSED & RESTORED**.
+- **SKILL**: Adjacent sort (`1↔2`), **P1-04** non-adjacent insertion sort (`1→3` and `3→1`), and theme toggle (`1↔2`) — **PASSED & RESTORED**.
+- **EDUCATION**: Adjacent sort (`1↔2`) — **PASSED & RESTORED** (non-adjacent insertion sort enabled in `record_sort.py`).
+- **PROJECT**: Synthetic 2-item sort (`1↔2`) — **PASSED & RESTORED** (fixed real-site `_month({})` bug for ongoing `endMonth`).
+- **BIO**: `create` and `clear` on disposable duplicate resume — **PASSED** (fixed real-site `sidebar` optional-block transition check in `mutate_bio`).
+- **EXPERIENCE (`P1-02`)**: Live `PUT` on `sort=1` with `companyVisibility=False` persisted `True` and was caught by fail-closed verification; pre-write `CREATE` guard retained.
+- **WHOLE-RESUME LIFECYCLE (`P1-06`, `P1-07`)**: `rename_resume`, `duplicate_resume` (handling live `" (複製)"` suffix and `104-profile-ver` priming), and `delete_resume` (`confirm_delete=True` + last-resume guard) — **PASSED E2E & RESTORED** (overview count returned to baseline).
