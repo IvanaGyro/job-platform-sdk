@@ -468,3 +468,96 @@ def test_section3_mutate_bio_allows_optional_sidebar_transition():
     clr = asyncio.run(client.mutate_bio("10", "clear", expected_timestamp=101))
     assert clr["verified"] is True
     assert {"id": "bio"} not in tx.doc["sidebar"]
+
+
+# ---------------------------------------------------------------------------
+# P1-01 Preflight Consumers (HTTP PUT & preview_native_batch)
+# ---------------------------------------------------------------------------
+
+def test_p1_01_batch_preflight_type_change_accounts_for_two_requests_and_capacity():
+    from job_platforms.providers.tw104.batch_preflight import preview_native_batch
+
+    tx = _FakeLangTransport(_lang_doc())
+    client = Resume104Client(transport=tx)
+    step = {
+        "type": "record",
+        "section": "language",
+        "kind": "foreign",
+        "action": "update",
+        "position": 1,
+        "changes": {"type": {"value": 2, "text": "日文"}},
+    }
+    plan = asyncio.run(preview_native_batch(client, "123", [step], expected_timestamp=1001))
+    assert plan["network_write_sent"] is False
+    assert plan["checked_first_step_write_request_upper_bound"] == 2
+    assert tx.calls == []
+
+    # When capacity is full (2/2), batch preflight must reject type-changing update
+    full_doc = _lang_doc()
+    second = deepcopy(full_doc["language"]["formData"]["languages"]["foreign"][0])
+    second["type"] = {"value": 2, "text": "日文"}
+    second["sort"] = 2
+    full_doc["language"]["formData"]["languages"]["foreign"].append(second)
+    full_client = Resume104Client(transport=_FakeLangTransport(full_doc))
+    step_full = {**step, "changes": {"type": {"value": 3, "text": "韓文"}}}
+    with pytest.raises(UnsupportedWrite, match="site record limit"):
+        asyncio.run(preview_native_batch(full_client, "123", [step_full], expected_timestamp=1001))
+
+
+def test_p1_01_http_put_language_type_change_preflight_and_capacity():
+    from pathlib import Path
+    import httpx
+    from job_platforms.http_api import create_app
+    from job_platforms.providers.tw104.auth import AuthConfig
+
+    cfg = AuthConfig(credentials_file=Path("creds.json"), proxy_file=Path("proxies.txt"))
+    token = "test-token-1234567890-abcdef1234"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "If-Match": "1001",
+        "Idempotency-Key": "idem-lang-type-change-0001",
+    }
+
+    async def _run():
+        tx = _FakeLangTransport(_lang_doc())
+        app = create_app(cfg, api_token=token, allow_experimental_writes=True)
+        app.state.client = Resume104Client(transport=tx)
+        app.state.idempotency_results = {}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as tc:
+            resp = await tc.put(
+                "/v1/tw104/resumes/123/languages/foreign/1",
+                headers=headers,
+                json={"type": {"value": 2, "text": "日文"}},
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["verified"] is True
+        assert body["type_changed"] is True
+        assert body["atomic"] is False
+        assert body["steps"] == ["create", "delete"]
+        assert [m for m, _, _ in tx.calls] == ["POST", "DELETE"]
+
+        # Capacity-full type change must fail preflight with 422 before any write
+        full_doc = _lang_doc()
+        second = deepcopy(full_doc["language"]["formData"]["languages"]["foreign"][0])
+        second["type"] = {"value": 2, "text": "日文"}
+        second["sort"] = 2
+        full_doc["language"]["formData"]["languages"]["foreign"].append(second)
+        tx_full = _FakeLangTransport(full_doc)
+        app_full = create_app(cfg, api_token=token, allow_experimental_writes=True)
+        app_full.state.client = Resume104Client(transport=tx_full)
+        app_full.state.idempotency_results = {}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_full), base_url="http://test",
+        ) as tc_full:
+            resp_full = await tc_full.put(
+                "/v1/tw104/resumes/123/languages/foreign/1",
+                headers={**headers, "Idempotency-Key": "idem-lang-type-change-0002"},
+                json={"type": {"value": 3, "text": "韓文"}},
+            )
+        assert resp_full.status_code == 422
+        assert tx_full.calls == []
+
+    asyncio.run(_run())

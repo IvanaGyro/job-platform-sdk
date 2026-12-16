@@ -11,8 +11,8 @@ from .batch_edit import _label, validate_batch_steps
 from .education_records import education_operation_body
 from .experience_records import experience_operation_body
 from .language_records import (
-    language_operation_body, language_lists, validate_language_capacity,
-    validate_language_selectors,
+    language_operation_body, language_lists, language_type_change_plan,
+    validate_language_capacity, validate_language_selectors,
 )
 from .layout_theme import theme_body
 from .project_records import project_operation_body
@@ -48,12 +48,31 @@ async def preview_native_batch(client, resume_id, steps, *, expected_timestamp):
     if mode == "record":
         section, action = initial["section"], initial["action"]
         changes, position = initial.get("changes"), initial.get("position")
+        total_requests = 1
         if section == "language":
-            language_operation_body(
-                current, initial["kind"], action,
-                changes=changes, position=position,
+            type_change_create = (
+                language_type_change_plan(
+                    current, initial["kind"], position=position, changes=changes,
+                )
+                if action == "update"
+                else None
             )
-            if action == "create":
+            if type_change_create is not None:
+                language_operation_body(
+                    current, initial["kind"], "create",
+                    changes=type_change_create,
+                )
+                language_operation_body(
+                    current, initial["kind"], "delete",
+                    position=position,
+                )
+                total_requests = 2
+            else:
+                language_operation_body(
+                    current, initial["kind"], action,
+                    changes=changes, position=position,
+                )
+            if action == "create" or type_change_create is not None:
                 fields = client._data(await client.transport.get_json(
                     "/profile/ajax/inputField"
                 ))
@@ -65,7 +84,10 @@ async def preview_native_batch(client, resume_id, steps, *, expected_timestamp):
                 choices = client._data(await client.transport.get_json(
                     "/profile/ajax/options"
                 ))
-                validate_language_selectors(choices, initial["kind"], changes)
+                validate_language_selectors(
+                    choices, initial["kind"],
+                    type_change_create if type_change_create is not None else changes,
+                )
         else:
             options = None
             if section in ("referrer", "project") and action == "create":
@@ -80,7 +102,6 @@ async def preview_native_batch(client, resume_id, steps, *, expected_timestamp):
             if section in ("referrer", "project"):
                 kwargs["options"] = options
             BODIES[section](current, action, **kwargs)
-        total_requests = 1
     elif mode == "patch":
         plan, _ = await client.plan_edit(version, initial["operations"])
         if str(plan.base_timestamp) != str(expected_timestamp):

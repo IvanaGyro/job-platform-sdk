@@ -62,7 +62,7 @@ from job_platforms.providers.tw104.custom_text_contract import (
     custom_delete_body,
 )
 from job_platforms.providers.tw104.language_records import (
-    language_operation_body, language_lists,
+    language_operation_body, language_lists, language_type_change_plan,
     validate_language_selectors, validate_language_capacity,
     KINDS as LANGUAGE_KINDS,
 )
@@ -1525,10 +1525,25 @@ def create_app(
                 before = await request.app.state.client.get_resume(resume_id)
                 if not revision_matches(before, expected):
                     raise HTTPException(412, "Resume changed since caller's read")
-                language_operation_body(
-                    before, kind, action, changes=changes, position=position
+                type_change_create = (
+                    language_type_change_plan(
+                        before, kind, position=position, changes=changes,
+                    )
+                    if action == "update"
+                    else None
                 )
-                if action == "create":
+                if type_change_create is not None:
+                    language_operation_body(
+                        before, kind, "create", changes=type_change_create,
+                    )
+                    language_operation_body(
+                        before, kind, "delete", position=position,
+                    )
+                else:
+                    language_operation_body(
+                        before, kind, action, changes=changes, position=position
+                    )
+                if action == "create" or type_change_create is not None:
                     fields = request.app.state.client._data(
                         await request.app.state.client.transport.get_json(
                             "/profile/ajax/inputField"
@@ -1546,7 +1561,10 @@ def create_app(
                             "/profile/ajax/options"
                         )
                     )
-                    validate_language_selectors(options, kind, changes)
+                    validate_language_selectors(
+                        options, kind,
+                        type_change_create if type_change_create is not None else changes,
+                    )
             except (ValueError, KeyError, TypeError, IndexError, UnsupportedWrite):
                 raise HTTPException(
                     422, "Invalid LANGUAGE fields or record position"
