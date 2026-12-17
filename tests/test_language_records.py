@@ -240,20 +240,30 @@ class LanguageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.transport.calls, [])
         self.assertEqual(client.doc, before)
 
-    async def test_type_changing_update_with_no_collision_fails_pre_write(self):
+    async def test_type_changing_update_uses_non_destructive_create_then_delete(self):
         for kind, different in (
             ("foreign", {"text": "日文", "value": 2}),
             ("local", {"text": "客語", "value": 2}),
         ):
             with self.subTest(kind=kind):
-                client = Client()
+                # Single-PUT body builder still refuses in-place type change.
                 with self.assertRaisesRegex(UnsupportedWrite, "unverified"):
-                    await client.mutate_language(
-                        "synthetic", kind, "update", position=1,
-                        expected_timestamp=100, changes={"type": different},
+                    language_operation_body(
+                        BASE, kind, "update", position=1, changes={"type": different},
                     )
-                self.assertEqual(client.transport.calls, [])
-                self.assertEqual(client.doc, BASE)
+                client = Client()
+                res = await client.mutate_language(
+                    "synthetic", kind, "update", position=1,
+                    expected_timestamp=100, changes={"type": different},
+                )
+                self.assertTrue(res["verified"])
+                self.assertTrue(res["type_changed"])
+                self.assertFalse(res["atomic"])
+                self.assertEqual(res["steps"], ["create", "delete"])
+                self.assertEqual([c[0] for c in client.transport.calls], ["POST", "DELETE"])
+                rows = client.doc["language"]["formData"]["languages"][kind]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["type"]["value"], different["value"])
 
     async def test_unexpected_upstream_create_overwrite_is_not_verified_or_retried(self):
         client = Client()

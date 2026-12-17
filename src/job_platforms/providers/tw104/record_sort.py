@@ -33,6 +33,7 @@ SORTABLE = {
     "language": "languages", "project": "projects",
     "portfolio": "portfolios", "referrer": "referrers",
 }
+INSERTION_SORT_SECTIONS = frozenset({"portfolio", "skill", "education"})
 
 
 def _records(doc: dict, section: str, kind: str | None) -> list:
@@ -78,15 +79,15 @@ def sort_body(
         or not 1 <= from_position <= len(records)
         or not 1 <= to_position <= len(records)
         or from_position == to_position
-        or (section != "portfolio" and abs(from_position - to_position) != 1)
+        or (section not in INSERTION_SORT_SECTIONS and abs(from_position - to_position) != 1)
     ):
         raise UnsupportedWrite(
-            "104 sort supports only adjacent moves except PORTFOLIO insertion"
+            "104 sort supports only adjacent moves except PORTFOLIO/SKILL/EDUCATION insertion"
         )
     # Independent read-back cannot distinguish two otherwise identical rows.
     if section == "portfolio":
         # Signed fileId/url/preview tokens can rotate between native GETs.
-        # Verify source-defined adjacent order by unique stable display ID.
+        # Verify source-defined order by unique stable display ID.
         identities = portfolio_stable_identities(doc)
         if identities[from_position - 1] == identities[to_position - 1]:
             raise UnsupportedWrite("104 PORTFOLIO sort is ambiguous")
@@ -96,10 +97,14 @@ def sort_body(
             if section == "project"
             else records
         )
-        if (
-            _without_sort(ordered[from_position - 1], section=section)
-            == _without_sort(ordered[to_position - 1], section=section)
-        ):
+        comparable = [_without_sort(row, section=section) for row in ordered]
+        if section in INSERTION_SORT_SECTIONS:
+            moved = list(comparable)
+            item = moved.pop(from_position - 1)
+            moved.insert(to_position - 1, item)
+            if moved == comparable:
+                raise UnsupportedWrite("104 sort cannot verify indistinguishable records")
+        elif comparable[from_position - 1] == comparable[to_position - 1]:
             raise UnsupportedWrite("104 sort cannot verify indistinguishable records")
     move = (
         {"from": 2, "to": 1} if section == "referrer"
@@ -148,9 +153,9 @@ def verify_sort(
     else:
         expected = [_without_sort(row, section=section) for row in old]
         actual = [_without_sort(row, section=section) for row in new]
-    if section == "portfolio":
-        # A real 104 GET after 1->3 in a 3-item portfolio displayed
-        # [B,C,A], not [C,B,A]. This is an insertion move.
+    if section in INSERTION_SORT_SECTIONS:
+        # Live-verified on 104 for PORTFOLIO (2026-11-17) and SKILL (2026-12-16):
+        # 1->3 in [A, B, C] produces [B, C, A] (insertion move).
         moved = expected.pop(from_position - 1)
         expected.insert(to_position - 1, moved)
     else:

@@ -200,6 +200,40 @@ def _wire(row: dict, kind: str, *, include_sort: bool) -> dict:
     return result
 
 
+def language_type_change_plan(
+    document: dict, kind: str, *, position: int | None, changes: dict | None,
+) -> dict | None:
+    """Return full CREATE changes when an UPDATE changes a language's type.
+
+    104's official language-editor does not rename a language type in place;
+    it uses separate create/delete requests. Returning the merged CREATE fields
+    lets the client execute a non-destructive 2-step CREATE -> verify -> DELETE
+    -> verify flow (when capacity allows), while keeping single-request
+    `language_operation_body()` strict.
+    """
+    if kind not in KINDS or not isinstance(changes, dict) or "type" not in changes:
+        return None
+    if set(changes) - EDITABLE[kind]:
+        raise UnsupportedWrite("104 LANGUAGE changes contain invalid fields")
+    existing = language_lists(document)[kind]
+    if (
+        isinstance(position, bool) or not isinstance(position, int)
+        or not 1 <= position <= len(existing)
+    ):
+        raise UnsupportedWrite("104 LANGUAGE update requires current record position")
+    current = existing[position - 1]
+    requested_id = _type_id(changes["type"])
+    if requested_id == _type_id(current["type"]):
+        return None
+    if kind == "foreign" and current["certificate"]:
+        raise UnsupportedWrite("104 LANGUAGE linked certificates require separate handling")
+    if any(_type_id(item["type"]) == requested_id for item in existing):
+        raise UnsupportedWrite(
+            "104 LANGUAGE update type would collide with another record"
+        )
+    return {k: deepcopy(current[k]) for k in EDITABLE[kind]} | deepcopy(changes)
+
+
 def language_operation_body(
     document: dict, kind: str, action: str, *,
     changes: dict | None = None, position: int | None = None,

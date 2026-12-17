@@ -27,9 +27,14 @@ from .layout_theme import (
 )
 from .language_records import (
     KINDS as LANGUAGE_KINDS, language_lists, language_operation_body,
+    language_type_change_plan,
     validate_language_selectors, validate_language_capacity,
     language_editor_choices, language_capacity_limit,
     verify_language_operation,
+)
+from .resume_lifecycle import (
+    duplicate_resume_body, rename_resume_body, resume_capacity_limit,
+    verify_resume_deleted, verify_resume_duplicated, verify_resume_renamed,
 )
 from .bio_actions import bio_action_body, verify_bio_action
 from .certificate_block_actions import (
@@ -716,8 +721,14 @@ class Resume104Client:
             for attempt in range(4):
                 try:
                     after = await self.get_resume(version)
-                    if verify_bio_action(before, after, action, body=body) and verify_untouched_blocks(
-                        before, after, changed="bio",
+                    if (
+                        verify_bio_action(before, after, action, body=body)
+                        and verify_optional_block_sidebar_transition(
+                            before, after, "bio",
+                        )
+                        and verify_untouched_blocks(
+                            before, after, changed=("bio", "sidebar"),
+                        )
                     ):
                         return {
                             "resume_id": version, "section": "bio",
@@ -1472,6 +1483,96 @@ class Resume104Client:
             before = await self.get_resume(version)
             if not revision_matches(before, expected_timestamp):
                 raise ConflictError("104 resume changed before language operation")
+            type_change_create = (
+                language_type_change_plan(
+                    before, kind, position=position, changes=changes,
+                )
+                if action == "update" else None
+            )
+            if type_change_create is not None:
+                records = language_lists(before)
+                fields = self._data(await self.transport.get_json(
+                    "/profile/ajax/inputField"
+                ))
+                validate_language_capacity(fields, kind, len(records[kind]))
+                options = self._data(await self.transport.get_json(
+                    "/profile/ajax/options"
+                ))
+                validate_language_selectors(options, kind, type_change_create)
+                create_body = language_operation_body(
+                    before, kind, "create", changes=type_change_create,
+                )
+                await self.transport.request(
+                    "POST",
+                    "/profile/ajax/resumeByBlock/language",
+                    params={"vno": version}, json_data=create_body,
+                )
+                mid = None
+                for attempt in range(4):
+                    try:
+                        candidate = await self.get_resume(version)
+                        if verify_language_operation(
+                            before, candidate, kind, "create",
+                            body=create_body, position=None,
+                        ) and verify_untouched_blocks(
+                            before, candidate, changed="language",
+                        ):
+                            mid = candidate
+                            break
+                    except Exception:
+                        raise VerificationError(
+                            "LANGUAGE type-change create submitted; read-back unavailable"
+                        ) from None
+                    if attempt < 3:
+                        await asyncio.sleep(0.75)
+                if mid is None:
+                    raise VerificationError(
+                        "LANGUAGE type-change create submitted but could not be "
+                        "verified; inspect before retrying"
+                    )
+                self._record_verified_snapshot(version, mid)
+                delete_body = language_operation_body(
+                    mid, kind, "delete", position=position,
+                )
+                try:
+                    await self.transport.request(
+                        "DELETE",
+                        "/profile/ajax/resumeByBlock/language",
+                        params={"vno": version}, json_data=delete_body,
+                    )
+                except Exception as exc:
+                    raise PartialWriteError(
+                        ["language.create"], "language.delete",
+                    ) from exc
+                for attempt in range(4):
+                    try:
+                        after = await self.get_resume(version)
+                        if verify_language_operation(
+                            mid, after, kind, "delete",
+                            body=delete_body, position=position,
+                        ) and verify_untouched_blocks(
+                            mid, after, changed="language",
+                        ):
+                            self._record_verified_snapshot(version, after)
+                            return {
+                                "resume_id": version,
+                                "action": "update",
+                                "section": "language",
+                                "kind": kind,
+                                "type_changed": True,
+                                "steps": ["create", "delete"],
+                                "persisted": True,
+                                "verified": True,
+                                "atomic": False,
+                                "position": len(language_lists(after)[kind]),
+                            }
+                    except Exception as exc:
+                        raise PartialWriteError(
+                            ["language.create"], "language.delete",
+                        ) from exc
+                    if attempt < 3:
+                        await asyncio.sleep(0.75)
+                raise PartialWriteError(["language.create"], "language.delete")
             body = language_operation_body(
                 before, kind, action, changes=changes, position=position
             )
@@ -1668,6 +1769,208 @@ class Resume104Client:
                 "inspect the list before another create attempt"
             )
         return new[0]
+
+    async def _ensure_profile_version(self, version: str) -> None:
+        """Prime 104-profile-ver header via resumeByBlock GET if transport requires it."""
+        if (
+            hasattr(self.transport, "_profile_version")
+            and not getattr(self.transport, "_profile_version", None)
+        ):
+            await self.get_resume(version)
+
+    @staticmethod
+    def _response_payload(payload: Any) -> Any:
+        return payload.data if hasattr(payload, "data") else payload
+
+    async def rename_resume(
+        self,
+        resume_id: str | int,
+        *,
+        title: str,
+        expected_timestamp: int | str | None = None,
+    ) -> dict:
+        """Rename an existing 104 resume via POST /profile/ajax/renameResume."""
+        version = self._version(resume_id)
+        async with self._write_lock:
+            before_list = await self.list_resumes()
+            if not any(str(item.get("versionNo")) == version for item in before_list):
+                raise ResumeNotFound(f"104 resume {version} not found")
+            if expected_timestamp is not None:
+                before_doc = await self.get_resume(version)
+                if not revision_matches(before_doc, expected_timestamp):
+                    raise ConflictError("104 resume changed before rename")
+            await self._ensure_profile_version(version)
+            fields = self._data(await self.transport.get_json(
+                "/profile/ajax/inputField"
+            ))
+            body = rename_resume_body(title, input_fields=fields)
+            payload = self._response_payload(await self.transport.request(
+                "POST",
+                "/profile/ajax/renameResume",
+                params={"vno": version},
+                json_data=body,
+            ))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, dict) and data.get("status") not in (None, "SUCCESS"):
+                raise VerificationError("104 renameResume rejected request")
+            for attempt in range(4):
+                try:
+                    after_list = await self.list_resumes()
+                    if verify_resume_renamed(
+                        before_list, after_list,
+                        version=version, title=body["resumeName"],
+                    ):
+                        return {
+                            "resume_id": version,
+                            "action": "rename",
+                            "title": body["resumeName"],
+                            "persisted": True,
+                            "verified": True,
+                            "atomic": True,
+                        }
+                except Exception:
+                    raise VerificationError(
+                        "104 renameResume submitted; overview read-back unavailable"
+                    ) from None
+                if attempt < 3:
+                    await asyncio.sleep(0.75)
+            raise VerificationError(
+                "104 renameResume submitted but title change could not be "
+                "verified; inspect before retrying"
+            )
+
+    async def duplicate_resume(
+        self,
+        source_resume_id: str | int,
+        *,
+        title: str,
+        resume_type: int = 1,
+    ) -> dict:
+        """Duplicate an existing 104 resume via POST /profile/ajax/createResume."""
+        source_version = self._version(source_resume_id)
+        async with self._write_lock:
+            before_list = await self.list_resumes()
+            if not any(str(item.get("versionNo")) == source_version for item in before_list):
+                raise ResumeNotFound(f"104 source resume {source_version} not found")
+            await self._ensure_profile_version(source_version)
+            fields = self._data(await self.transport.get_json(
+                "/profile/ajax/inputField"
+            ))
+            if len(before_list) >= resume_capacity_limit(fields):
+                raise UnsupportedWrite("104 resume count reached site limit")
+            body = duplicate_resume_body(
+                source_version, title=title,
+                resume_type=resume_type, input_fields=fields,
+            )
+            payload = self._response_payload(await self.transport.request(
+                "POST",
+                "/profile/ajax/createResume",
+                json_data=body,
+            ))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            result_data = data.get("resultData") if isinstance(data, dict) else None
+            new_version = (
+                str(result_data.get("versionNo"))
+                if isinstance(result_data, dict) and result_data.get("versionNo")
+                else ""
+            )
+            if not new_version or (isinstance(data, dict) and data.get("status") not in (None, "SUCCESS")):
+                raise VerificationError(
+                    "104 duplicate_resume did not confirm new resume version; "
+                    "inspect overview before retrying"
+                )
+            for attempt in range(4):
+                try:
+                    after_list = await self.list_resumes()
+                    if verify_resume_duplicated(
+                        before_list, after_list,
+                        new_version=new_version, title=body["resumeName"],
+                    ):
+                        actual_title = next(
+                            (
+                                str(item.get("title"))
+                                for item in after_list
+                                if str(item.get("versionNo")) == new_version
+                                and item.get("title") is not None
+                            ),
+                            body["resumeName"],
+                        )
+                        return {
+                            "resume_id": new_version,
+                            "source_resume_id": source_version,
+                            "action": "duplicate",
+                            "title": actual_title,
+                            "persisted": True,
+                            "verified": True,
+                            "atomic": True,
+                        }
+                except Exception:
+                    raise VerificationError(
+                        "104 duplicate_resume submitted; overview read-back unavailable"
+                    ) from None
+                if attempt < 3:
+                    await asyncio.sleep(0.75)
+            raise VerificationError(
+                "104 duplicate_resume submitted but new resume could not be "
+                "verified; inspect overview before retrying"
+            )
+
+    async def delete_resume(
+        self,
+        resume_id: str | int,
+        *,
+        confirm_delete: bool = False,
+    ) -> dict:
+        """Delete an existing 104 resume via DELETE /profile/ajax/deleteResume.
+
+        Requires explicit `confirm_delete=True` and refuses to delete the last
+        remaining resume on the account.
+        """
+        if confirm_delete is not True:
+            raise UnsupportedWrite(
+                "104 delete_resume requires explicit confirm_delete=True"
+            )
+        version = self._version(resume_id)
+        async with self._write_lock:
+            before_list = await self.list_resumes()
+            if not any(str(item.get("versionNo")) == version for item in before_list):
+                raise ResumeNotFound(f"104 resume {version} not found")
+            if len(before_list) <= 1:
+                raise UnsupportedWrite(
+                    "104 delete_resume refuses to delete the last remaining resume"
+                )
+            await self._ensure_profile_version(version)
+            payload = self._response_payload(await self.transport.request(
+                "DELETE",
+                "/profile/ajax/deleteResume",
+                params={"vno": version},
+            ))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, dict) and data.get("status") not in (None, "SUCCESS"):
+                raise VerificationError("104 deleteResume rejected request")
+            for attempt in range(4):
+                try:
+                    after_list = await self.list_resumes()
+                    if verify_resume_deleted(
+                        before_list, after_list, version=version,
+                    ):
+                        return {
+                            "resume_id": version,
+                            "action": "delete",
+                            "persisted": True,
+                            "verified": True,
+                            "atomic": True,
+                        }
+                except Exception:
+                    raise VerificationError(
+                        "104 deleteResume submitted; overview read-back unavailable"
+                    ) from None
+                if attempt < 3:
+                    await asyncio.sleep(0.75)
+            raise VerificationError(
+                "104 deleteResume submitted but deletion could not be "
+                "verified; inspect overview before retrying"
+            )
 
 
 def url_without_query(url: str) -> str:

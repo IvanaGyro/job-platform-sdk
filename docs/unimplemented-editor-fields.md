@@ -73,3 +73,28 @@
 4. **只在真實 104 網站完成適用 CRUD／獨立 GET／精確還原後，才報告真實覆蓋率增加。** 若被阻塞，明記「本輪新增真實驗證欄位：0」與具體原因，不把本地 CI 通過當作成果。
 5. 實作完成但網站尚未驗證的功能，從「無 writer」移到另外的**待真實驗證**追蹤；進度仍為 0，不能偷偷從待辦消失。只允許改動本 ID 與直接必要的基礎修正，提交 PR 後下一輪沿用 ID，不重新盤點整個環境。
 6. 私人履歷、帳密、Cookies、代理、GET 值、備份與測試紀錄**不得提交到公開 Repo**。未經授權不編輯其他履歷、全域帳號憑證或不可還原的資料。
+
+## 2026-12-16 Update — 104 P1-01 ~ P1-07 Resolution & Section 3 Live Verification
+
+Source audit against deployed 104 bundles (`app.js`, `createResume`, `index`, `appCreator`, live `/profile/ajax/inputField`, and `/profile/ajax/options`) plus dual-session live verification on the authorized disposable test resume (and a temporary disposable duplicate resume deleted immediately afterward) resolved all 7 P1 items and completed Section 3 live verification:
+
+- **P1-01 (LANGUAGE type change) — IMPLEMENTED & LIVE VERIFIED**:
+  - Deployed `language-editor` does not rename `type` in a single `PUT`. SDK `mutate_language(..., "update", changes={"type": ...})` now uses a safe non-destructive 2-step sequence (`CREATE` new type → independent GET verify → `DELETE` old position → independent GET verify), guarded by `language_type_change_plan()` (capacity, collision, and linked-certificate checks) and raising `PartialWriteError(["language.create"], "language.delete")` if step 2 fails.
+  - Live-verified on foreign language type change with exact baseline restoration.
+- **P1-02 (EXPERIENCE `companyVisibility=False`) — SOURCE-MAPPED & LIVE PROBED (FAIL-CLOSED RETAINED)**:
+  - Deployed `experience-editor` only enables `showCompanyVisibility` when `CREATE`, editing `index === 0` (newest experience), or `INSERT` on an empty list.
+  - Live probe on 2026-12-16 confirmed `PUT` on `sort=1` (oldest experience) still persisted `companyVisibility=True` and was caught by fail-closed verification; `CREATE` with `companyVisibility=False` remains blocked pre-write.
+- **P1-03 (REFERRER conditional contact visibility) — CONFIRMED NONEXISTENT UPSTREAM**:
+  - Verified against live `/profile/ajax/inputField` (`referrers: {count: 2, name, company, position, email, tel}`) and deployed `referrer-editor`; no extra visibility field exists.
+- **P1-04 (Non-adjacent SKILL/EDUCATION move & 3+ REFERRER sort) — IMPLEMENTED & LIVE VERIFIED / CONFIRMED**:
+  - 3+ `REFERRER` sort confirmed nonexistent (`inputField.referrers.count == 2`; editor hardcodes `{from: 2, to: 1}`).
+  - Non-adjacent `SKILL` (`1→3` and `3→1`) live-verified with insertion semantics (`['A','B','C'] -> ['B','C','A']`); `record_sort.py` now enables insertion sort for `portfolio`, `skill`, and `education`.
+- **P1-05 (SIDEBAR show/hide/metadata) — CONFIRMED NONEXISTENT UPSTREAM**:
+  - Deployed sidebar module only sends `{blockValueList: {sidebar: [{id: ...}, ...]}}`; `completed` is strictly server-derived read-only.
+- **P1-06 (`rename_resume`) — IMPLEMENTED & LIVE VERIFIED**:
+  - `POST /profile/ajax/renameResume?vno=<vno>` with `{"resumeName": title}` validated against live `inputField.resume.name` (`maxLength`, `regex`, no `/`) and verified via independent `list_resumes()`.
+- **P1-07 (`duplicate_resume` & `delete_resume`) — IMPLEMENTED & LIVE VERIFIED**:
+  - `POST /profile/ajax/createResume` (`{"resumeName": title, "resumeType": 1|2, "insertType": source_vno}`; live 104 appends `" (複製)"` server-side) and `DELETE /profile/ajax/deleteResume?vno=<vno>` (guarded by `confirm_delete=True` and last-resume refusal). Live E2E verified with dual independent sessions.
+- **Section 3 Live Verification & Real-Site Bugfixes**:
+  - Live-verified: `FOREIGN LANGUAGE` create/delete, `SKILL` adjacent & non-adjacent sort + theme toggle, `EDUCATION` adjacent sort, `PROJECT` sort, `BIO` create & clear.
+  - Fixed two real-site bugs uncovered during live verification: `project_records._month({})` normalizing ongoing project `endMonth: {}` to `""`, and `mutate_bio()` allowing optional `sidebar` activation transitions via `verify_optional_block_sidebar_transition`.
