@@ -116,6 +116,17 @@ def cover_video_body(file_id: str, *, ext: str) -> dict[str, Any]:
     }
 
 
+def is_info_cover_same_type_image_replacement(before: dict, action: str) -> bool:
+    """True when set_image replaces an existing type=1 personalCover image."""
+    if action != "set_image":
+        return False
+    try:
+        current = native_info_cover(before)
+    except UnsupportedWrite:
+        return False
+    return current.get("type") == COVER_TYPE_IMAGE
+
+
 def verify_info_cover_write(
     before: dict,
     after: dict,
@@ -128,6 +139,7 @@ def verify_info_cover_write(
     from .patch_verification import verify_untouched_blocks
 
     try:
+        before_cover = native_info_cover(before)
         cover = native_info_cover(after)
     except UnsupportedWrite:
         return False
@@ -141,6 +153,12 @@ def verify_info_cover_write(
     elif expected_type == COVER_TYPE_IMAGE:
         url = cover.get("url")
         if not isinstance(url, str) or not url.strip():
+            return False
+        if (
+            before_cover.get("type") == COVER_TYPE_IMAGE
+            and cover == before_cover
+            and before.get("resumeTimestamp") == after.get("resumeTimestamp")
+        ):
             return False
     elif expected_type == COVER_TYPE_LINK:
         if cover.get("url") != expected_url:

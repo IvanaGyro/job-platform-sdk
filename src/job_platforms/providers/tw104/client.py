@@ -29,7 +29,8 @@ from .layout_theme import (
 from .info_cover import (
     COVER_ACTIONS, COVER_TYPE_IMAGE, COVER_TYPE_LINK, COVER_TYPE_NONE,
     COVER_TYPE_VIDEO, cover_image_body, cover_link_body, cover_video_body,
-    cover_video_upload_spec, native_info_cover, verify_info_cover_write,
+    cover_video_upload_spec, is_info_cover_same_type_image_replacement,
+    native_info_cover, verify_info_cover_write,
 )
 from .language_records import (
     KINDS as LANGUAGE_KINDS, language_lists, language_operation_body,
@@ -1799,6 +1800,17 @@ class Resume104Client:
                     content_type=video_content_type,
                 )
                 file_id, ext = await self._upload_project_video(version, spec)
+                # Recheck revision after S3 upload so intervening external edits
+                # are never overwritten using the pre-upload snapshot.
+                refreshed = await self.get_resume(version)
+                if (
+                    not revision_matches(refreshed, expected_timestamp)
+                    or not stable_block_equal(before, refreshed, "info")
+                ):
+                    raise ConflictError(
+                        "104 resume changed during personalCover video upload"
+                    )
+                before = refreshed
                 body = cover_video_body(file_id, ext=ext)
                 await self.transport.request(
                     "POST",
@@ -1820,11 +1832,18 @@ class Resume104Client:
                         expected_file_id=expected_file_id,
                     ):
                         self._record_verified_snapshot(version, after)
-                        return {
+                        media_replaced = is_info_cover_same_type_image_replacement(
+                            before, action,
+                        )
+                        result = {
                             "resume_id": version, "action": action,
                             "cover_type": expected_type, "persisted": True,
-                            "verified": True, "atomic": True,
+                            "verified": not media_replaced, "atomic": True,
                         }
+                        if media_replaced:
+                            result["metadata_verified"] = True
+                            result["media_content_verified"] = False
+                        return result
                 except Exception:
                     raise VerificationError(
                         "104 personalCover submitted; read-back unavailable"
