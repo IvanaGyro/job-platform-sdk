@@ -1662,12 +1662,22 @@ def create_app(
             raise HTTPException(428, "If-Match resumeTimestamp is required")
         if not idempotency_key or len(idempotency_key) < 16:
             raise HTTPException(400, "Idempotency-Key of at least 16 characters required")
-        if section not in THEME_OPTION_KEYS or set(body) != {"selectedTheme"}:
+        if (
+            section not in THEME_OPTION_KEYS
+            or "selectedTheme" not in body
+            or not set(body) <= {"selectedTheme", "backgroundColor"}
+        ):
             raise HTTPException(422, "Unsupported 104 theme request")
         value = body["selectedTheme"]
+        background_color = body.get("backgroundColor")
+        if "backgroundColor" in body and background_color is None:
+            raise HTTPException(422, "Unsupported 104 theme request")
         expected = if_match.strip('"')
+        fingerprint_payload = {"section": section, "value": value, "timestamp": expected}
+        if background_color is not None:
+            fingerprint_payload["backgroundColor"] = background_color
         fingerprint = hashlib.sha256(json.dumps(
-            {"section": section, "value": value, "timestamp": expected},
+            fingerprint_payload,
             sort_keys=True, ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
         key = ("LAYOUT", resume_id, section, idempotency_key)
@@ -1686,7 +1696,7 @@ def create_app(
                 options = request.app.state.client._data(
                     await request.app.state.client.transport.get_json("/profile/ajax/options")
                 )
-                theme_body(before, options, section, value)
+                theme_body(before, options, section, value, background_color=background_color)
             except (TypeError, ValueError, KeyError, UnsupportedWrite):
                 raise HTTPException(422, "Invalid 104 theme option or section") from None
             except JobPlatformError as exc:
@@ -1695,8 +1705,11 @@ def create_app(
             request.app.state.idempotency_results[key] = record
             record = request.app.state.idempotency_results[key]
             try:
+                theme_kwargs = {"expected_timestamp": expected}
+                if background_color is not None:
+                    theme_kwargs["background_color"] = background_color
                 result = await request.app.state.client.set_theme(
-                    resume_id, section, value, expected_timestamp=expected,
+                    resume_id, section, value, **theme_kwargs,
                 )
             except JobPlatformError as exc:
                 translate_error(exc)

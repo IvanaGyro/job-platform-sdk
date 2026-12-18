@@ -23,7 +23,13 @@ from .transport import BrowserTransport, BrowserUpload
 from .skill_records import skill_list, skill_operation_body, verify_skill_operation
 from .record_sort import SORTABLE, sort_body, verify_sort
 from .layout_theme import (
-    THEME_OPTION_KEYS, native_theme, theme_body, verify_theme_write,
+    THEME_OPTION_KEYS, native_info_background_color, native_theme,
+    normalize_info_background_color, theme_body, verify_theme_write,
+)
+from .info_cover import (
+    COVER_ACTIONS, COVER_TYPE_IMAGE, COVER_TYPE_LINK, COVER_TYPE_NONE,
+    COVER_TYPE_VIDEO, cover_image_body, cover_link_body, cover_video_body,
+    cover_video_upload_spec, native_info_cover, verify_info_cover_write,
 )
 from .language_records import (
     KINDS as LANGUAGE_KINDS, language_lists, language_operation_body,
@@ -1629,7 +1635,7 @@ class Resume104Client:
 
     async def set_theme(
         self, resume_id: str | int, section: str, selected_theme: int, *,
-        expected_timestamp: int | str,
+        expected_timestamp: int | str, background_color: str | None = None,
     ) -> dict:
         """104 native LAYOUT operation, validated against current site options."""
         version = self._version(resume_id)
@@ -1638,13 +1644,28 @@ class Resume104Client:
             if not revision_matches(before, expected_timestamp):
                 raise ConflictError("104 resume changed before theme selection")
             options = self._data(await self.transport.get_json("/profile/ajax/options"))
-            body = theme_body(before, options, section, selected_theme)
-            if native_theme(before, section) == selected_theme:
-                return {
+            body = theme_body(
+                before, options, section, selected_theme,
+                background_color=background_color,
+            )
+            normalized_color = (
+                normalize_info_background_color(selected_theme, background_color)
+                if section == "info" and background_color is not None
+                else None
+            )
+            already_matches = native_theme(before, section) == selected_theme and (
+                normalized_color is None
+                or native_info_background_color(before).lower() == normalized_color
+            )
+            if already_matches:
+                result = {
                     "resume_id": version, "section": section,
                     "selected_theme": selected_theme, "persisted": False,
                     "verified": True, "atomic": True,
                 }
+                if normalized_color is not None:
+                    result["background_color"] = normalized_color
+                return result
             latest = await self.get_resume(version)
             if (
                 not revision_matches(latest, expected_timestamp)
@@ -1658,15 +1679,21 @@ class Resume104Client:
             for attempt in range(4):
                 try:
                     after = await self.get_resume(version)
-                    if verify_theme_write(before, after, section, selected_theme) and verify_untouched_blocks(
+                    if verify_theme_write(
+                        before, after, section, selected_theme,
+                        background_color=background_color,
+                    ) and verify_untouched_blocks(
                         before, after, changed=section,
                     ):
                         self._record_verified_snapshot(version, after)
-                        return {
+                        result = {
                             "resume_id": version, "section": section,
                             "selected_theme": selected_theme,
                             "persisted": True, "verified": True, "atomic": True,
                         }
+                        if normalized_color is not None:
+                            result["background_color"] = native_info_background_color(after).lower()
+                        return result
                 except Exception:
                     raise VerificationError(
                         "104 LAYOUT submitted; read-back unavailable"
@@ -1675,6 +1702,137 @@ class Resume104Client:
                     await asyncio.sleep(0.75)
             raise VerificationError(
                 "104 LAYOUT submitted; changed theme was not verified"
+            )
+
+    async def mutate_info_cover(
+        self,
+        resume_id: str | int,
+        action: str,
+        *,
+        expected_timestamp: int | str,
+        image_bytes: bytes | None = None,
+        image_ext: str | None = None,
+        link_url: str | None = None,
+        video_bytes: bytes | None = None,
+        video_filename: str | None = None,
+        video_content_type: str | None = None,
+    ) -> dict:
+        """Per-resume 104 INFO personalCover upload or delete (?vno=<vno>).
+
+        Supports actions:
+          - "set_image": POST /profile/ajax/upload/coverImage?vno=<vno> (type=1)
+          - "set_video": uploadSignature + S3 ori.doc + POST coverImage (type=2)
+          - "set_link":  POST /profile/ajax/upload/coverImage?vno=<vno> (type=3)
+          - "delete":    DELETE /profile/ajax/upload/coverImage?vno=<vno>
+        """
+        if action not in COVER_ACTIONS:
+            raise UnsupportedWrite("Unsupported 104 personalCover action")
+        version = self._version(resume_id)
+        async with self._write_lock:
+            before = await self.get_resume(version)
+            if not revision_matches(before, expected_timestamp):
+                raise ConflictError("104 resume changed before personalCover update")
+            current_cover = native_info_cover(before)
+
+            if action == "delete":
+                if (
+                    current_cover.get("type") == COVER_TYPE_NONE
+                    and current_cover.get("url") in ("", None)
+                    and current_cover.get("fileId") in ("", None, "background")
+                ):
+                    return {
+                        "resume_id": version, "action": action,
+                        "cover_type": COVER_TYPE_NONE, "persisted": False,
+                        "verified": True, "atomic": True,
+                    }
+                await self.transport.request(
+                    "DELETE",
+                    "/profile/ajax/upload/coverImage",
+                    params={"vno": version},
+                )
+                expected_type = COVER_TYPE_NONE
+                expected_url = None
+                expected_file_id = None
+            elif action == "set_image":
+                if image_bytes is None or image_ext is None:
+                    raise UnsupportedWrite("104 personalCover set_image requires image_bytes and image_ext")
+                body = cover_image_body(image_bytes, ext=image_ext)
+                await self.transport.request(
+                    "POST",
+                    "/profile/ajax/upload/coverImage",
+                    params={"vno": version},
+                    json_data=body,
+                )
+                expected_type = COVER_TYPE_IMAGE
+                expected_url = None
+                expected_file_id = None
+            elif action == "set_link":
+                if link_url is None:
+                    raise UnsupportedWrite("104 personalCover set_link requires link_url")
+                body = cover_link_body(link_url)
+                if (
+                    current_cover.get("type") == COVER_TYPE_LINK
+                    and current_cover.get("url") == body["content"]
+                ):
+                    return {
+                        "resume_id": version, "action": action,
+                        "cover_type": COVER_TYPE_LINK, "persisted": False,
+                        "verified": True, "atomic": True,
+                    }
+                await self.transport.request(
+                    "POST",
+                    "/profile/ajax/upload/coverImage",
+                    params={"vno": version},
+                    json_data=body,
+                )
+                expected_type = COVER_TYPE_LINK
+                expected_url = body["content"]
+                expected_file_id = None
+            else:  # set_video
+                if video_bytes is None or video_filename is None or video_content_type is None:
+                    raise UnsupportedWrite(
+                        "104 personalCover set_video requires video_bytes, video_filename, and video_content_type"
+                    )
+                spec = cover_video_upload_spec(
+                    video_bytes=video_bytes,
+                    filename=video_filename,
+                    content_type=video_content_type,
+                )
+                file_id, ext = await self._upload_project_video(version, spec)
+                body = cover_video_body(file_id, ext=ext)
+                await self.transport.request(
+                    "POST",
+                    "/profile/ajax/upload/coverImage",
+                    params={"vno": version},
+                    json_data=body,
+                )
+                expected_type = COVER_TYPE_VIDEO
+                expected_url = None
+                expected_file_id = file_id
+
+            for attempt in range(4):
+                try:
+                    after = await self.get_resume(version)
+                    if verify_info_cover_write(
+                        before, after,
+                        expected_type=expected_type,
+                        expected_url=expected_url,
+                        expected_file_id=expected_file_id,
+                    ):
+                        self._record_verified_snapshot(version, after)
+                        return {
+                            "resume_id": version, "action": action,
+                            "cover_type": expected_type, "persisted": True,
+                            "verified": True, "atomic": True,
+                        }
+                except Exception:
+                    raise VerificationError(
+                        "104 personalCover submitted; read-back unavailable"
+                    ) from None
+                if attempt < 3:
+                    await asyncio.sleep(0.75)
+            raise VerificationError(
+                "104 personalCover submitted; updated cover was not verified"
             )
 
     async def sort_records(
