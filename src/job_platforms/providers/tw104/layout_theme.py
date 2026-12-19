@@ -9,10 +9,14 @@ remain source-mapped and experimental.
 from __future__ import annotations
 
 from copy import deepcopy
+import re
 from typing import Any
 
 from job_platforms.core.errors import UnsupportedWrite
+from .info_fields import INFO_THEME_DEFAULT_COLORS
 from .portfolio_records import portfolio_records
+
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 # Observed on two consecutive, unmodified 104 GETs in a single login:
 # FILE attachment URLs and opaque file identifiers are regenerated.
@@ -98,18 +102,62 @@ def native_theme(document: dict, section: str) -> int:
     return selected
 
 
-def theme_body(document: dict, options: dict, section: str, selected_theme: int) -> dict:
+def native_info_background_color(document: dict) -> str:
+    try:
+        color = document["info"]["formData"]["themeChoose"]["backgroundColor"]
+    except (KeyError, TypeError) as exc:
+        raise UnsupportedWrite("104 INFO does not contain native backgroundColor") from exc
+    if not isinstance(color, str):
+        raise UnsupportedWrite("104 INFO native backgroundColor invalid")
+    return color
+
+
+def normalize_info_background_color(selected_theme: int, background_color: str) -> str:
+    if not isinstance(background_color, str):
+        raise UnsupportedWrite("104 INFO backgroundColor must be a string")
+    default_color = INFO_THEME_DEFAULT_COLORS.get(selected_theme)
+    if default_color is None:
+        raise UnsupportedWrite("104 INFO theme has unexpected value")
+    color = background_color.strip()
+    if not default_color:
+        if color:
+            raise UnsupportedWrite("104 INFO theme does not support custom backgroundColor")
+        return ""
+    if not HEX_COLOR_RE.match(color):
+        raise UnsupportedWrite("104 INFO backgroundColor must be a #RRGGBB hex color")
+    return color.lower()
+
+
+def theme_body(
+    document: dict,
+    options: dict,
+    section: str,
+    selected_theme: int,
+    *,
+    background_color: str | None = None,
+) -> dict:
     if isinstance(selected_theme, bool) or not isinstance(selected_theme, int):
         raise UnsupportedWrite("104 theme must be a numeric selector")
     native_theme(document, section)
     if selected_theme not in allowed_theme_values(options, section):
         raise UnsupportedWrite("104 theme not included in current site options")
-    return {"blockValueList": {
-        "layout": {"themeChoose": {"block": section, "selectedTheme": selected_theme}}
-    }}
+    if background_color is not None and section != "info":
+        raise UnsupportedWrite("104 background_color is only supported for info section")
+    theme_choose: dict[str, Any] = {"block": section, "selectedTheme": selected_theme}
+    if section == "info" and background_color is not None:
+        normalized = normalize_info_background_color(selected_theme, background_color)
+        theme_choose["backgroundColor"] = normalized
+    return {"blockValueList": {"layout": {"themeChoose": theme_choose}}}
 
 
-def verify_theme_write(before: dict, after: dict, section: str, selected_theme: int) -> bool:
+def verify_theme_write(
+    before: dict,
+    after: dict,
+    section: str,
+    selected_theme: int,
+    *,
+    background_color: str | None = None,
+) -> bool:
     from .patch_verification import (
         _normalize_rotating_project_block,
         stable_block_equal,
@@ -117,6 +165,10 @@ def verify_theme_write(before: dict, after: dict, section: str, selected_theme: 
 
     if native_theme(after, section) != selected_theme:
         return False
+    if section == "info" and background_color is not None:
+        expected_color = normalize_info_background_color(selected_theme, background_color)
+        if native_info_background_color(after).lower() != expected_color:
+            return False
     old = deepcopy(before[section])
     new = deepcopy(after[section])
     # The site's readable title/name for the selected theme changes as well.
@@ -135,6 +187,8 @@ def verify_theme_write(before: dict, after: dict, section: str, selected_theme: 
     else:
         for block in (old, new):
             del block["formData"]["themeChoose"]["selectedTheme"]
+            if section == "info" and background_color is not None:
+                block["formData"]["themeChoose"].pop("backgroundColor", None)
         if old != new:
             return False
     # Keep unrelated editable blocks equal, reusing the narrowly scoped

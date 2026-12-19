@@ -16,7 +16,7 @@ verification record; local CI passes do not increase usable-field coverage.
 
 | Native group | Frontend operation families seen | Implementation in this PR | Live 104 write/read-back |
 |---|---|---|---|
-| `info` | PUT; related identity and optional information | Source-mapped selected resume INFO fields (experimental); account/media excluded | **Motto PUT/read-back/exact restore**; remaining fields incomplete |
+| `info` | PUT; related identity and optional information; per-resume `personalCover` upload/delete | Source-mapped selected resume INFO fields (experimental); **per-resume `personalCover` writer (`info_cover.py` / `mutate_info_cover`: `set_image`, `set_link`, `set_video` via `uploadSignature` + S3, `delete`)**; account-wide avatar (P0-06b) excluded | **Motto PUT/read-back/exact restore; P0-06a `personalCover` `set_image`/`set_link`/`delete` independently GET-verified live and restored (2026-12-18)**; **`personalCover` `set_video` (`type=2` S3 binary video) implemented, awaiting live verification**; remaining fields incomplete |
 | `education` | POST, PUT, DELETE; ordering | Native record CRUD + adjacent swap sorting; domestic GET region normalization | **SDK CREATE/DELETE verified via two HTTP sessions and exact restore; UPDATE previously restored**; sorting unverified |
 | `experience` | POST, PUT, DELETE; ordering, seniority | Native record CRUD accepts unordered contiguous GET sort keys; CREATE with companyVisibility=False fails before write | **SDK CREATE (companyVisibility=True), DELETE and exact restore independently verified on 2026-11-19**; prior UPDATE restored; hidden-company CREATE still unsupported |
 | `jobCondition` | PUT; separate layout/theme PUT | Source-mapped full native form serializer, experimental | **preferJobContent PUT/read-back/exact restore**; other fields unverified |
@@ -28,13 +28,30 @@ verification record; local CI passes do not increase usable-field coverage.
 | `bio` | POST, PUT, DELETE | HTML PUT live-verified; first-create POST and clear DELETE experimental | **PUT only** |
 | `referrer` | POST, PUT, DELETE; reorder | Native record CRUD, empty-form first-create, exactly-two-record hardcoded adjacent swap | **CRUD restored**; sort unverified |
 | `sidebar` | PUT | Complete-list reorder only; metadata edits rejected | **One adjacent swap PUT and exact restore** |
-| `layout` | PUT | Per-section themes using current 104 options; FILE token-safe verifier | **JOB_CONDITION theme PUT and restore via SDK verified**; other themes/sections unverified |
+| `layout` | PUT | Per-section themes using current 104 options + **P0-05 `info.themeChoose.backgroundColor` (`#RRGGBB` / explicit `""` clear)**; FILE token-safe verifier | **JOB_CONDITION theme PUT and restore via SDK verified; P0-05 `info` theme + `backgroundColor` PUT/read-back/restore verified live (2026-12-18)**; other themes/sections unverified |
 | `custom` | POST, PUT, DELETE | **All 5 themes (`CLASSIC=1`, `BANNER=2`, `TEXT=3`, `IMAGE=4`, `MAGAZINE=5`) unified SDK CRUD via `mutate_custom_rich`** (image/video-link/none media lifecycle, auto-preservation on update, cross-theme conversion, sidebar toggle; S3 binary video `type=2` excluded) | **All 5 themes CRUD + CLASSIC/BANNER media + full cross-theme conversion chain (`1→2→3→4→5`) independently GET-verified live and exactly restored (2026-12-14/15)** |
 | `under18` | POST, PUT | **New guarded native create/update SDK, CLI and HTTP** with explicit identity acknowledgement; synthetic-tested only | **No real populated GET or live write** |
 
 For source details see [104 upstream contract](tw104-upstream-contract.md).
 Some frontend functions call additional endpoints not in `resumeByBlock`, such
 as certificate association, media uploads, and record sort operations.
+
+### P0-05 and P0-06a real-site verification & awaiting-verification tracking — 2026-12-18
+
+- **P0-05 (`info.themeChoose.backgroundColor` — LIVE-VERIFIED):**
+  - Implemented `native_info_background_color()` and `normalize_info_background_color()` in `layout_theme.py` and extended `set_theme(..., background_color=...)` and `PUT /v1/tw104/resumes/{resume_id}/themes/{section}` (`http_api.py`).
+  - **Real-site contract finding & fix:** switching back to a non-colored INFO theme (`1, 2, 3, 9`) requires explicitly sending `"backgroundColor": ""` in `PUT /profile/ajax/resumeByBlock/layout`; omitting the key leaves the previous hex color persisted on 104.
+  - **Live 104 verification (two independent `CurlCffiTransport` sessions on a temporary disposable duplicate resume, deleted immediately afterward; all original resumes verified untouched):** `theme=4 #eddfcd` → same theme `#ecedcd` → no-op → restore `theme=1 ""` (all PASS).
+- **P0-06a (`info.personalCover` — PARTIALLY LIVE-VERIFIED; `set_video` AWAITING LIVE VERIFICATION):**
+  - Implemented `info_cover.py` and `Resume104Client.mutate_info_cover()` matching deployed frontend module `e465` (`POST`/`DELETE /profile/ajax/upload/coverImage?vno=<vno>`), with `If-Match` revision checks, post-upload revision recheck for video uploads, fail-closed same-type image replacement checks, and untouched-block verification.
+  - **Live-verified actions (2026-12-18 dual-session on temporary disposable duplicate resume, deleted afterward; cross-resume isolation verified):**
+    - `set_image` (`type=1`, PNG upload)
+    - `set_link` (`type=3`, video URL)
+    - `delete` (`type=0`, accepting 104's `"background"` `fileId` sentinel on delete) and delete no-op
+  - **Awaiting live verification (implemented & synthetic-tested only):**
+    - `set_video` (`type=2`, `POST /profile/ajax/uploadSignature` → presigned S3 upload to `ori.doc.104.com.tw` → post-upload revision recheck → `POST /profile/ajax/upload/coverImage?vno=<vno>`). Do not treat this write path as live-verified until a real-site dual-session create/read/delete/restore run completes.
+- **P0-01 ~ P0-04 and P0-06b (account-wide avatar):** intentionally left untouched per user direction.
+- No private version numbers, credentials, cookies, proxies, or personal resume contents are included in this record.
 
 ### P0-07, P0-08, P0-09, P0-09b, P0-10, P0-11, P0-12 and P0-13 real-site verification — 2026-12-14/15
 

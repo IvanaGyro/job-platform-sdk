@@ -30,12 +30,12 @@
 
 | ID | 尚缺的原生欄位／能力 | 現有證據、實作缺口與交付目標 |
 |---|---|---|
-| **P0-01** | `info.formData.info.jobStatus` 求職狀態 | 真實 GET 有此鍵；`INFO_PATHS` 無此欄位。先確認其編輯 UI 是帳號層級或履歷層級，再建立完整可回復的合法 writer。 |
-| **P0-02** | `info.formData.info.birthYear`、`birthMonth`、`birthDate` 出生日期 | 真實 GET 有這三鍵；INFO writer 明確排除。須確認日期欄位同步／權限／真實請求，不可猜測或不完整覆寫。 |
-| **P0-03** | `info.formData.info.cellphone` 帳號相關手機 | 真實 GET 有鍵但沒有寫入路徑；可能涉及 OTP／帳號設定。先確定允許的修改程序；不得繞過驗證。 |
-| **P0-04** | `info.formData.info.showPersonalLink` 個人連結顯示控制 | 真實 GET 有此鍵、`INFO_PATHS` 沒有；既有 `personalLink1..3{Type,Url}` 已實作，不可重做。先確認這個開關是否為實際可編輯 UI。 |
-| **P0-05** | `info.formData.themeChoose.backgroundColor` 背景色 | INFO serializer 已讀取、保留此值；無單獨寫入欄位路徑。`set_theme` 已能改 theme ID，**不等於**能編輯背景色。需映射顏色選擇與保存條件。 |
-| **P0-06** | `info.formData.info.personalCover`、`personalHeadshotFileId`、`personalImageUrl` 封面／頭像與可能相關的 `delAvatar` | 已觀察到 GET／頂層鍵，但尚無完整頭像／封面上傳、替換、清除的 writer。先區分唯讀顯示 URL、檔案 ID 與真正可修改控制，再補媒體生命週期。 |
+| **P0-01** | `info.formData.info.jobStatus` 求職狀態 | 2026-12-18 確認：屬個別履歷（`?vno=`），但由系統依 `experiences[].stillWork` 自動推導；`PUT .../info` 會刪除該欄，僅在狀態不一致時由前端呼叫 `POST api/user-resumes/{vno}/employment-status` 自動重算。依指示暫不動。 |
+| **P0-02** | `info.formData.info.birthYear`、`birthMonth`、`birthDate` 出生日期 | 2026-12-18 確認：屬整個個人／104 會員中心（`ACData.info`），跨所有履歷共用，履歷編輯器內為唯讀並外連至會員中心，`PUT .../info` 不送此三欄。依指示暫不動。 |
+| **P0-03** | `info.formData.info.cellphone` 帳號相關手機 | 2026-12-18 確認：屬整個個人／會員中心（`ACData.info`）且跨履歷強制同步；完整版 `PUT .../info` 不送 `cellphone`（僅送次要手機 `addon.subCellphone`）。依指示暫不動。 |
+| **P0-04** | `info.formData.info.showPersonalLink` 個人連結顯示控制 | 2026-12-18 確認：純前端 Vue 編輯器展開／收合狀態（4 份履歷 GET 皆為 `null`），`PUT .../info` 不送此欄。依指示暫不動。 |
+| **P0-05** | `info.formData.themeChoose.backgroundColor` 背景色 | **2026-12-18 已實作並通過實站雙獨立 session 驗證**：屬個別履歷（`?vno=`）。於 `layout_theme.py`、`client.set_theme(..., background_color=...)` 與 `http_api.py` 支援 `#RRGGBB` 驗證與 `PUT /profile/ajax/resumeByBlock/layout` 寫入；實站驗證發現切回無底色版型時必須顯式送出 `"backgroundColor": ""`（省略鍵名會殘留舊色），已修正並通過 `theme=4 #eddfcd → #ecedcd → no-op → 還原 theme=1 ""` 及跨履歷隔離檢查。 |
+| **P0-06** | `info.formData.info.personalCover`（P0-06a）與 `personalImageUrl`／`delAvatar`／`personalHeadshotFileId`（P0-06b） | 2026-12-18 確認拆分為兩層：**P0-06a（`personalCover` 封面）**屬個別履歷（`POST`/`DELETE /profile/ajax/upload/coverImage?vno={vno}`），已實作 `info_cover.py` 與 `client.mutate_info_cover()` 支援 `set_image`、`set_link`、`set_video`、`delete`，並按動作拆列證據：其中 **`set_image`（PNG）、`set_link`、`delete`（含 `fileId="background"` sentinel 修正與 no-op）已通過實站雙獨立 session 驗證與跨履歷隔離檢查**；**`set_video`（`type=2`，經 `uploadSignature` + S3 上傳）僅通過合成測試、尚未實站驗證**（改列於 [104 editor coverage](tw104-editor-coverage.md#p0-05-and-p0-06a-real-site-verification--awaiting-verification-tracking--2026-12-18) 追蹤）；**P0-06b（頭像）**端點 `/profile/ajax/upload/avatar` 不帶 `vno`、屬整個個人帳號共用，依指示暫不動。 |
 
 ## B. 104：特定寫入分支與操作仍缺實作
 
@@ -59,6 +59,7 @@
 
 ## D. 明確排除：已有實作，只有真實網站驗證尚未完成
 
+- **P0-06a `info.personalCover` `set_video`（`type=2`，`uploadSignature` + S3 上傳）：** 已有 SDK writer（`info_cover.py` / `mutate_info_cover(..., "set_video", ...)`）並通過合成測試，但尚未在真實 104 網站實測，統一於 [104 editor coverage](tw104-editor-coverage.md#p0-05-and-p0-06a-real-site-verification--awaiting-verification-tracking--2026-12-18) 追蹤；同項的 `set_image`、`set_link`、`delete` 已於 2026-12-18 通過實站驗證。
 - **FOREIGN LANGUAGE CREATE／DELETE：** 既有 SDK 原生 POST／DELETE 已實作；尚缺「唯一未占用 type」在真實 104 的完整 CRUD、獨立 GET 與還原。屬**待真實驗證**，不能重新列成「未實作」。
 - **P0-07 CERTIFICATE association 與 P0-09 PROJECT 媒體（圖片／影片連結／清除）：** 皆已實作並於 2026-12-14 通過真實 104 網站雙獨立 session CRUD、獨立 GET 與精確還原；**P0-08** 外語證照關聯已確認由 104 官方前端下線並由 P0-07 取代。
 - **CUSTOM CLASSIC／BANNER 無媒體 CRUD、TEXT CRUD、UNDER18 POST／PUT：** 已有 SDK writer；其中部分仍只有合成測試。不能重做來充當實作新進度。
